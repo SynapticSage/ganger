@@ -130,6 +130,9 @@ class FolderManager:
 
         Note:
             This only deletes the folder, not the repos themselves
+
+        Raises:
+            CacheError: if the folder still holds repos (manual or auto-matched).
         """
         await self.cache.delete_virtual_folder(folder_id)
 

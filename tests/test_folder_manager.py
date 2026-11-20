@@ -110,6 +110,19 @@ class TestFolderManagerBasics:
         folders = await folder_manager.get_all_folders()
         assert len(folders) == 0
 
+    @pytest.mark.asyncio
+    async def test_delete_folder_refuses_non_empty(self, folder_manager, cache, sample_repos):
+        """A folder that still holds repos is refused and survives."""
+        await cache.set_starred_repos(sample_repos)
+        folder = await folder_manager.create_folder(name="Curated")
+        await folder_manager.add_repo_to_folder(sample_repos[0].id, folder.id)
+
+        with pytest.raises(CacheError, match="Cannot delete folder"):
+            await folder_manager.delete_folder(folder.id)
+
+        assert [f.id for f in await folder_manager.get_all_folders()] == [folder.id]
+        assert len(await folder_manager.get_folder_repos(folder.id)) == 1
+
 
 class TestRepoFolderOperations:
     """Test repo-folder operations."""

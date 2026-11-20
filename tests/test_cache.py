@@ -250,6 +250,40 @@ class TestVirtualFoldersOperations:
         assert len(folders) == 0
 
     @pytest.mark.asyncio
+    async def test_delete_virtual_folder_refuses_non_empty_curated(self, cache, sample_repos):
+        """A curated folder holding repos is refused, and its membership survives."""
+        await cache.set_starred_repos(sample_repos)
+        curated = VirtualFolder(
+            id="curated1",
+            name="Curated",
+            auto_tags=[],
+            kind="curated",
+            created_at=datetime.now(timezone.utc),
+        )
+        await cache.create_virtual_folder(curated)
+        await cache.add_repo_to_folder("1", curated.id)
+
+        with pytest.raises(CacheError, match="contains 1 repo"):
+            await cache.delete_virtual_folder(curated.id)
+
+        assert [f.id for f in await cache.get_virtual_folders()] == [curated.id]
+        assert [r.id for r in await cache.get_folder_repos(curated.id)] == ["1"]
+
+    @pytest.mark.asyncio
+    async def test_delete_virtual_folder_refuses_rule_folder_with_matches(
+        self, cache, sample_repos, sample_folder
+    ):
+        """A rule folder with auto-matches is refused, matching the TUI rule."""
+        await cache.set_starred_repos(sample_repos)
+        sample_folder.kind = "rule"  # the fixture defaults to curated
+        await cache.create_virtual_folder(sample_folder)
+
+        with pytest.raises(CacheError, match="contains 1 repo"):
+            await cache.delete_virtual_folder(sample_folder.id)
+
+        assert [f.id for f in await cache.get_virtual_folders()] == [sample_folder.id]
+
+    @pytest.mark.asyncio
     async def test_add_repo_to_folder(self, cache, sample_repos, sample_folder):
         """Test adding repos to folders."""
         await cache.set_starred_repos(sample_repos)

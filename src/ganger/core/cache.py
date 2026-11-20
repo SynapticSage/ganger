@@ -1008,7 +1008,18 @@ class PersistentCache:
 
         Args:
             folder_id: Folder ID to delete
+
+        Raises:
+            CacheError: if the folder still holds repos (manual or auto-matched).
         """
+        # Guards: refuse while the folder is non-empty, so no caller (TUI or MCP)
+        # can wipe membership through the cascade below.
+        repos = await self.get_folder_repos(folder_id)
+        if repos:
+            raise CacheError(
+                f"Cannot delete folder {folder_id!r}: it contains {len(repos)} repo(s)"
+            )
+
         async with self._connect() as db:
             await db.execute("DELETE FROM virtual_folders WHERE id = ?", (folder_id,))
             # folder_repos entries are deleted automatically via CASCADE
