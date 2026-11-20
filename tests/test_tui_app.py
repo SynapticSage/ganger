@@ -8,6 +8,7 @@ import yaml
 from textual.app import App, ComposeResult
 from textual.widgets import Static
 
+from ganger.config.settings import Settings
 from ganger.core.models import StarredRepo, VirtualFolder
 from ganger.tui.app import GangerApp
 from ganger.tui.messages import FolderSelected, RepoSelected
@@ -73,6 +74,10 @@ class RepoColumnApp(App[None]):
 
 
 class PreviewPaneApp(App[None]):
+    api_client = None
+    cache = None
+    settings = Settings()
+
     def compose(self) -> ComposeResult:
         yield PreviewPane(id="preview-pane")
 
@@ -143,7 +148,7 @@ async def test_preview_pane_handles_repo_text_without_markup_crashing():
         await pane.show_repo(repo)
         await pilot.pause()
 
-        preview = pane.query_one(Static)
+        preview = pane.query_one(".preview-info", Static)
         assert "Repo with [broken markup]" in str(preview.renderable)
 
 

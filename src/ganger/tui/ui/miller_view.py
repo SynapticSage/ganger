@@ -8,10 +8,13 @@ Adapted from yanger/ui/miller_view.py
 
 from typing import List, Optional
 import asyncio
+import dataclasses
+import logging
+from datetime import datetime
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer
-from textual.widgets import Static, LoadingIndicator
+from textual.widgets import Markdown, Static, LoadingIndicator
 from textual.reactive import reactive
 from textual.widget import Widget
 from textual import events
@@ -20,6 +23,8 @@ from rich.text import Text
 from ...core.models import VirtualFolder, StarredRepo
 from ..messages import FolderSelected, RepoSelected, RangerCommand, SelectionChanged
 from .search_input import SearchHighlighter
+
+logger = logging.getLogger(__name__)
 
 
 class FolderColumn(ScrollableContainer):
@@ -399,7 +404,26 @@ class PreviewPane(ScrollableContainer):
         height: 100%;
         content-align: center middle;
     }
+
+    PreviewPane .readme-loading, PreviewPane .readme-empty {
+        color: $text-muted;
+    }
+
+    PreviewPane .readme-error {
+        color: $error;
+    }
     """
+
+    # Debounce before the network fetch: a fast j/k past a repo cancels its
+    # worker during this sleep, so passed-over repos cost no API calls.
+    README_FETCH_DELAY = 0.2
+    SIGN_IN_POLL_INTERVAL = 0.5
+    # A failed sign-in is final for the session (Ctrl+R does not retry it),
+    # so stop waiting and show the README as unavailable.
+    SIGN_IN_TIMEOUT = 30.0
+    # Markdown parses and mounts on the event loop (~1s per 35k characters
+    # in Textual 0.47.1), so longer READMEs are cut to keep j/k responsive.
+    README_MAX_CHARS = 10_000
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -465,9 +489,111 @@ class PreviewPane(ScrollableContainer):
         if repo.url:
             content.append(repo.url, style=f"link {repo.url}")
 
-        # TODO: Fetch and display README
+        await self.mount(Static(content, classes="preview-info"))
+        await self.mount(Static(Text("Loading README..."), classes="readme-slot readme-loading"))
+        # exclusive=True cancels the previous repo's README worker.
+        self.run_worker(
+            self._load_readme(repo), group="readme", exclusive=True, exit_on_error=False
+        )
 
-        await self.mount(Static(content))
+    def _readme_backends(self):
+        """Resolve (api_client, cache, readme_ttl) from GangerApp at fetch time.
+
+        api_client is None until background auth finishes, after MillerView
+        is built, so it cannot be handed over at construction.
+        """
+        app = self.app
+        return app.api_client, app.cache, app.settings.cache.readme_ttl
+
+    async def _load_readme(self, repo: StarredRepo) -> None:
+        """Fetch the README (cache first) and render it, or an error state."""
+        try:
+            client, cache, ttl = self._readme_backends()
+            # Cache rows are keyed by StarredRepo.id (the GraphQL node id),
+            # not by the REST id that get_readme puts in RepoMetadata.repo_id.
+            cached = await cache.get_repo_metadata(repo.id) if cache else None
+            if cached and (client is None or (
+                cached.cached_at is not None
+                and (datetime.now() - cached.cached_at).total_seconds() < ttl
+            )):
+                await self._show_readme(repo, cached)
+                return
+
+            if client is None:
+                # The first repo is selected before auth finishes at startup.
+                waiting = Text("Waiting for GitHub sign-in...")
+                await self._show_readme_slot(
+                    repo, Static(waiting, classes="readme-slot readme-loading")
+                )
+                waited = 0.0
+                while client is None:
+                    if waited >= self.SIGN_IN_TIMEOUT:
+                        offline = Text(
+                            "README unavailable offline: GitHub sign-in did not complete"
+                        )
+                        await self._show_readme_slot(
+                            repo, Static(offline, classes="readme-slot readme-error")
+                        )
+                        return
+                    await asyncio.sleep(self.SIGN_IN_POLL_INTERVAL)
+                    waited += self.SIGN_IN_POLL_INTERVAL
+                    client, cache, ttl = self._readme_backends()
+
+            await asyncio.sleep(self.README_FETCH_DELAY)
+            # get_readme would time.sleep() in the worker thread until the
+            # reset, and cancelling the worker does not free that thread.
+            limiter = client.rate_limiter
+            if limiter.should_wait() and limiter.get_wait_time() > 0:
+                limited = Text(
+                    f"README unavailable: GitHub rate limit reached, resets at "
+                    f"{limiter.reset_time:%H:%M}"
+                )
+                await self._show_readme_slot(
+                    repo, Static(limited, classes="readme-slot readme-error")
+                )
+                return
+            metadata = await asyncio.to_thread(client.get_readme, repo.full_name)
+
+            # get_readme reports any GitHub error on the README itself as "no
+            # README", so only a real README is cached.
+            if cache and metadata and metadata.readme_content is not None:
+                try:
+                    await cache.set_repo_metadata(dataclasses.replace(metadata, repo_id=repo.id))
+                except Exception as e:
+                    logger.warning(f"Could not cache README for {repo.full_name}: {e}")
+
+            await self._show_readme(repo, metadata)
+        except Exception as e:
+            logger.warning(f"Could not load README for {repo.full_name}: {e}")
+            error = Text(f"Could not load README: {e}")
+            await self._show_readme_slot(repo, Static(error, classes="readme-slot readme-error"))
+
+    async def _show_readme(self, repo: StarredRepo, metadata) -> None:
+        """Render a RepoMetadata (or None) into the README slot."""
+        if metadata is None or metadata.readme_content is None:
+            await self._show_readme_slot(
+                repo, Static(Text("No README"), classes="readme-slot readme-empty")
+            )
+            return
+        content = metadata.readme_content
+        if len(content) > self.README_MAX_CHARS:
+            content = (
+                content[: self.README_MAX_CHARS]
+                + f"\n\n(README truncated at {self.README_MAX_CHARS:,} characters)\n"
+            )
+        if metadata.readme_format == "markdown":
+            widget = Markdown(content, classes="readme-slot readme")
+        else:
+            # Text(), not a str: README text may contain `[` (Rich markup).
+            widget = Static(Text(content), classes="readme-slot readme")
+        await self._show_readme_slot(repo, widget)
+
+    async def _show_readme_slot(self, repo: StarredRepo, widget: Widget) -> None:
+        """Replace the README slot, unless the user has moved to another repo."""
+        if self.current_repo is not repo:
+            return
+        await self.query(".readme-slot").remove()
+        await self.mount(widget)
 
 
 class MillerView(Widget):
