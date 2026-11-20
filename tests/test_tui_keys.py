@@ -13,11 +13,13 @@ import pytest
 from textual import events
 from textual.app import ComposeResult
 from textual.screen import ModalScreen
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from ganger.tui.app import GangerApp
 from ganger.tui.keybindings import registry
 from ganger.tui.messages import RangerCommand
+from ganger.tui.ui.miller_view import MillerView
+from ganger.tui.ui.modals import FolderCreationModal
 
 # pytest-asyncio runs strict: without this every test here skips silently.
 pytestmark = pytest.mark.asyncio
@@ -361,3 +363,70 @@ class TestThroughRealDispatch:
             await pilot.pause()
 
             assert app.help_opened
+
+
+class InputsGangerApp(GangerApp):
+    """The real compose (search + command inputs) and a real, empty MillerView.
+
+    Skips only the mount-time cache/auth/data load, so a `q` meets the same widgets
+    — Input, ModalScreen, ScrollableContainer columns — that it meets in the real app.
+    """
+
+    CSS_PATH = None
+
+    async def on_mount(self, event) -> None:
+        event.prevent_default()  # see HeadlessGangerApp.on_mount
+        await self.query_one("#loading-message").remove()
+        self.miller_view = MillerView(id="miller-view")
+        await self.query_one("#main-container").mount(self.miller_view)
+
+
+class TestQDoesNotQuitWhileTyping:
+    """1.1 (GQ): `q` was a priority binding, so it fired before any Input saw it.
+
+    Typing a `q` into the search, command or folder-name field quit the app and lost
+    what the user had typed. `return_code` stays None until `exit()` is called.
+    """
+
+    async def test_q_in_the_search_input_reaches_it(self, tmp_path):
+        app = InputsGangerApp(config_dir=tmp_path)
+        async with app.run_test() as pilot:
+            await pilot.press("slash", "a", "q", "b")
+            await pilot.pause()
+
+            assert app.return_code is None, "typing `q` in search must not quit"
+            assert app.search_input.input_field.value == "aqb"
+
+    async def test_q_in_the_command_input_reaches_it(self, tmp_path):
+        app = InputsGangerApp(config_dir=tmp_path)
+        async with app.run_test() as pilot:
+            await pilot.press("colon", "q", "u", "i", "t")
+            await pilot.pause()
+
+            assert app.return_code is None, "typing `q` in command mode must not quit"
+            assert app.command_input.input_widget.value == ":quit"
+
+    async def test_q_in_the_folder_creation_modal_reaches_it(self, tmp_path):
+        app = InputsGangerApp(config_dir=tmp_path)
+        async with app.run_test() as pilot:
+            await pilot.press("g", "n")
+            await pilot.pause()
+            assert isinstance(app.screen, FolderCreationModal)
+
+            await pilot.press("q", "m", "k")
+            await pilot.pause()
+
+            assert app.return_code is None, "a folder name with `q` must not quit"
+            assert app.screen.query_one("#name_input", Input).value == "qmk"
+
+    async def test_q_still_quits_from_the_miller_columns(self, tmp_path):
+        """The one regression dropping `priority=True` could cause."""
+        app = InputsGangerApp(config_dir=tmp_path)
+        async with app.run_test() as pilot:
+            app.miller_view.folder_column.focus()
+            await pilot.pause()
+
+            await pilot.press("q")
+            await pilot.pause()
+
+            assert app.return_code == 0
