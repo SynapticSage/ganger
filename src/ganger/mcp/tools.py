@@ -7,11 +7,37 @@ Modified: 2025-11-07
 """
 
 import asyncio
+from datetime import datetime
 from typing import Any, Dict, List
 from mcp.server import Server
 from mcp.types import Tool, TextContent
 
 from ganger.core.exceptions import GangerError
+
+
+async def _cache_info(cache: Any, source: str) -> Dict[str, Any]:
+    """Coverage/freshness of the local starred-repo snapshot, so a caller can spot cold data.
+
+    ``synced_at``/``age_seconds`` describe the last recorded sync. A missing sync
+    time counts as stale here, although ``cache.get_starred_repos`` trusts the
+    cache in that case; the signal errs toward warning the caller.
+    """
+    state = await cache.get_starred_sync_state()
+    synced_at = state["updated_at"]
+    age = None if synced_at is None else int((datetime.now() - synced_at).total_seconds())
+    return {
+        "source": source,  # where THIS result came from: "cache" or "github"
+        "synced_at": synced_at.isoformat() if synced_at else None,
+        "age_seconds": age,
+        # A live GitHub result is never stale; cached data is stale past the TTL,
+        # when freshness is unknown, or when the last sync did not finish
+        # (updated_at is stamped at the start of every refresh, even a failed one).
+        "stale": source == "cache"
+        and (age is None or age > cache.ttl_seconds or not state["complete"]),
+        "complete": state["complete"],
+        "cached_count": state["cached_count"],
+        "total_count": state["total_count"],
+    }
 
 
 def register_tools(server: Server, ganger_server: Any) -> None:
@@ -139,7 +165,7 @@ def register_tools(server: Server, ganger_server: Any) -> None:
             ),
             Tool(
                 name="delete_virtual_folder",
-                description="Delete a virtual folder (repos are not deleted).",
+                description="Delete a virtual folder (repos are not deleted). A folder that still holds repos is refused.",
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -261,7 +287,7 @@ def register_tools(server: Server, ganger_server: Any) -> None:
             ),
             Tool(
                 name="get_cache_stats",
-                description="Get cache statistics (repo count, folder count, cache age).",
+                description="Get cache statistics (repo count, folder count, cache age). 'cache.synced_at' is the last sync-state write, not necessarily a finished sync: check 'cache.complete'. 'oldest_cache' is only the oldest row write.",
                 inputSchema={"type": "object", "properties": {}},
             ),
         ]
@@ -303,9 +329,11 @@ async def _handle_tool_call(
         use_cache = arguments.get("use_cache", True)
         max_count = arguments.get("max_count")
 
+        source = "cache"
         if use_cache:
             repos = await cache.get_starred_repos()
             if repos is None:
+                source = "github"
                 # Cache miss, fetch from GitHub (run in thread to avoid blocking)
                 repos = await asyncio.to_thread(
                     github.get_starred_repos, max_count=max_count
@@ -315,6 +343,7 @@ async def _handle_tool_call(
             elif max_count is not None:
                 repos = repos[:max_count]
         else:
+            source = "github"
             # Force refresh from GitHub (run in thread to avoid blocking)
             repos = await asyncio.to_thread(
                 github.get_starred_repos, max_count=max_count
@@ -336,6 +365,7 @@ async def _handle_tool_call(
                 }
                 for r in repos
             ],
+            "cache": await _cache_info(cache, source),
         }
 
     elif name == "get_repo_details":
@@ -390,6 +420,7 @@ async def _handle_tool_call(
                 }
                 for f in folders
             ],
+            "cache": await _cache_info(cache, "cache"),
         }
 
     elif name == "create_virtual_folder":
@@ -414,6 +445,7 @@ async def _handle_tool_call(
         return {
             "count": len(repos),
             "repos": [{"id": r.id, "full_name": r.full_name, "stars": r.stars_count} for r in repos],
+            "cache": await _cache_info(cache, "cache"),
         }
 
     # Repo-folder operations
@@ -457,10 +489,12 @@ async def _handle_tool_call(
     elif name == "get_folder_stats":
         folder_id = arguments["folder_id"]
         stats = await folder_mgr.get_folder_stats(folder_id)
+        stats["cache"] = await _cache_info(cache, "cache")
         return stats
 
     elif name == "get_cache_stats":
         stats = await cache.get_stats()
+        stats["cache"] = await _cache_info(cache, "cache")
         return stats
 
     else:

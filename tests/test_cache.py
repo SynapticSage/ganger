@@ -250,6 +250,95 @@ class TestVirtualFoldersOperations:
         assert len(folders) == 0
 
     @pytest.mark.asyncio
+    async def test_delete_virtual_folder_refuses_non_empty_curated(self, cache, sample_repos):
+        """A curated folder holding repos is refused, and its membership survives."""
+        await cache.set_starred_repos(sample_repos)
+        curated = VirtualFolder(
+            id="curated1",
+            name="Curated",
+            auto_tags=[],
+            kind="curated",
+            created_at=datetime.now(timezone.utc),
+        )
+        await cache.create_virtual_folder(curated)
+        await cache.add_repo_to_folder("1", curated.id)
+
+        with pytest.raises(CacheError, match="contains 1 repo"):
+            await cache.delete_virtual_folder(curated.id)
+
+        assert [f.id for f in await cache.get_virtual_folders()] == [curated.id]
+        assert [r.id for r in await cache.get_folder_repos(curated.id)] == ["1"]
+
+    @pytest.mark.asyncio
+    async def test_delete_virtual_folder_refuses_rule_folder_with_matches(
+        self, cache, sample_repos, sample_folder
+    ):
+        """A rule folder with auto-matches is refused, matching the TUI rule."""
+        await cache.set_starred_repos(sample_repos)
+        sample_folder.kind = "rule"  # the fixture defaults to curated
+        await cache.create_virtual_folder(sample_folder)
+
+        with pytest.raises(CacheError, match="contains 1 repo"):
+            await cache.delete_virtual_folder(sample_folder.id)
+
+        assert [f.id for f in await cache.get_virtual_folders()] == [sample_folder.id]
+
+    @pytest.mark.asyncio
+    async def test_delete_virtual_folder_refuses_hybrid_folder(
+        self, cache, sample_repos, sample_folder
+    ):
+        """A hybrid folder counts its manual and auto-matched repos together."""
+        await cache.set_starred_repos(sample_repos)
+        sample_folder.kind = "hybrid"
+        await cache.create_virtual_folder(sample_folder)  # auto-matches repo 1
+        await cache.add_repo_to_folder("2", sample_folder.id)  # manual link
+
+        with pytest.raises(CacheError, match="contains 2 repo"):
+            await cache.delete_virtual_folder(sample_folder.id)
+
+        assert [f.id for f in await cache.get_virtual_folders()] == [sample_folder.id]
+
+    @pytest.mark.asyncio
+    async def test_delete_virtual_folder_refuses_hidden_manual_link(
+        self, cache, sample_repos
+    ):
+        """A rule folder ignores folder_repos in its view; the guard must not.
+
+        add_repo_to_folder does not promote rule -> hybrid (only the startup
+        repair does), so the link is invisible to get_folder_repos until then.
+        """
+        await cache.set_starred_repos(sample_repos)
+        rust = VirtualFolder(
+            id="rust1", name="Rust", auto_tags=["rust"], kind="rule",
+            created_at=datetime.now(timezone.utc),
+        )
+        await cache.create_virtual_folder(rust)
+        await cache.add_repo_to_folder("1", rust.id)
+        assert await cache.get_folder_repos(rust.id) == []  # premise: view is empty
+
+        with pytest.raises(CacheError, match="contains 1 repo"):
+            await cache.delete_virtual_folder(rust.id)
+
+        async with aiosqlite.connect(cache.db_path) as db:
+            cursor = await db.execute(
+                "SELECT repo_id FROM folder_repos WHERE folder_id = ?", (rust.id,)
+            )
+            assert await cursor.fetchall() == [("1",)]
+
+    @pytest.mark.asyncio
+    async def test_delete_virtual_folder_refuses_system_folder_on_empty_cache(self, cache):
+        """all-stars is refused even when no repos are cached (its view is empty)."""
+        await cache.create_virtual_folder(
+            VirtualFolder(id="all-stars", name="All Stars", auto_tags=[])
+        )
+        assert await cache.get_folder_repos("all-stars") == []  # premise
+
+        with pytest.raises(CacheError, match="system folder"):
+            await cache.delete_virtual_folder("all-stars")
+
+        assert [f.id for f in await cache.get_virtual_folders()] == ["all-stars"]
+
+    @pytest.mark.asyncio
     async def test_add_repo_to_folder(self, cache, sample_repos, sample_folder):
         """Test adding repos to folders."""
         await cache.set_starred_repos(sample_repos)
