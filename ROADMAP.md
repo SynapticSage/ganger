@@ -103,53 +103,6 @@ kept as headings; no `(P<n>)` priorities were assigned.
 
 ### Tier 1 — Finish what's advertised (trust bugs; backends already exist)
 
-- [ ] 1.1 GQ — `q` is a priority binding, so typing `q` anywhere quits the app — losing the user's work · status: todo · deps: none
-  **Data-loss bug, found 2026-07-12 while reviewing G0. Not introduced
-  by it; pre-existing at HEAD.** `app.py:73` is
-  `Binding("q", "quit", "Quit", priority=True)`. Textual checks **priority** bindings in
-  `App.on_event` *before* the key is forwarded to the focused widget
-  (`textual/app.py:2759-2762`), and a `ModalScreen` does not shield it. Reproduced on the
-  real runtime:
-  ```
-  type 'a','q','b' into a focused Input  -> app EXITS, value = 'a'
-  type a name into a ModalScreen's Input -> app EXITS, field empty
-  ```
-  So `gn` → typing any folder name containing `q` (`query-tools`, `quickjs`, `qmk`) kills
-  the app with no confirmation. Same for `/` search and `:` command mode — searching for
-  "qt" quits.
-  **Mechanism** (don't re-derive it): priority bindings are checked on the
-  `_binding_chain`, **not** the `_modal_binding_chain`, so a `ModalScreen` gives no
-  protection.
-  **Fix:** drop `priority=True` at `app.py:73`. Verified on the real runtime — the `Input`
-  then receives `'aqb'` and the app stays up, because Textual's `Input` consumes printable
-  characters and stops the bubble before `App._on_key` ever runs `check_bindings`.
-  `ctrl+q` (`app.py:81`) remains the force-quit escape hatch.
-  **The one regression to re-check:** that `q` still quits from the miller columns. It
-  does — `FolderColumn`/`RepoColumn` are `ScrollableContainer`s (`miller_view.py:25,170`)
-  binding only arrow/home/end/page keys, so `q` bubbles to `App._on_key` and the
-  non-priority binding fires. Needs a pilot test typing a `q`-containing string into each
-  of the three inputs (search, command, folder-name modal), plus one asserting `q` still
-  quits from the columns.
-  *Impact High (silent data loss) · Effort S.* **Do this NEXT, above G1** — it is one
-  line, and it is user-data loss reachable in three keystrokes from the app's primary
-  create path. G1 is a multi-day item that only adds more typing surface.
-
-- [ ] 1.2 GD — The delete-non-empty-folder guard exists only in the TUI; the MCP path destroys membership silently · status: todo · deps: none
-  **Consistency/data-loss bug, found 2026-07-13 during
-  the nested-folders design. Pre-existing.** The human path refuses:
-  `action_delete_folder` checks `get_folder_repos` and bails with a warning
-  (`app.py:653-662`). But the cache layer does a bare cascade delete with **no guard** —
-  `delete_virtual_folder` is `DELETE FROM virtual_folders WHERE id = ?` and lets
-  `folder_repos` cascade (`cache.py:1005-1015`). The MCP tool goes straight there:
-  `tools.py:406` → `folder_manager.delete_folder` (`folder_manager.py:124-134`, also
-  unguarded) → that DELETE. So an LLM driving the MCP server can wipe a curated folder's
-  entire membership in one call, while a human pressing `gd` on the same folder is
-  politely refused. Fix: move the emptiness guard **down into
-  `cache.delete_virtual_folder`** (raise a `CacheError` the TUI catches and the MCP tool
-  surfaces as an error string), so both callers agree. This is also a **prerequisite for
-  nested folders** (N1), which must add a *sub*folder guard in the same place — do them
-  together. *Impact Med (silent data loss via MCP) · Effort S.*
-
 - [ ] G2 Wire the advertised-but-dead keybindings. `[B2/B4]` · status: todo · deps: G0 G1
   `[B2/B4]` **24 keys** (not
   ~15) are advertised by the registry and unbound: `G H L enter V v uv uV dD n N
@@ -225,16 +178,14 @@ kept as headings; no `(P<n>)` priorities were assigned.
     is the exact surface the guiding theme indicts. Wiring 7/15 and leaving 8
     advertised-unmarked would half-close the trust gap and call it done.
 
-- [ ] G3 README preview in the third Miller column. `[B3]` · status: todo · deps: none
-  `[B3]` `miller_view.py:468`
-  is `# TODO: Fetch and display README` — the whole point of the third column is
-  stubbed, even though `get_readme()` (`github_client.py:361`) + the cache already
-  exist. **Bigger than "wiring":** `PreviewPane` (`miller_view.py:372`) has **no
-  `github_client` and no `cache` handle** — zero DI — and `show_repo()` is a sync
-  render. Needs a client/cache plumbed down `MillerView → PreviewPane`, async fetch
-  with loading/error state, and a Markdown renderer. Copy the async-safe call
-  pattern already used at `mcp/tools.py:345`
-  (`await asyncio.to_thread(github.get_readme, full_name)`). *Impact High · Effort M.*
+- [ ] G12 `github_client.get_readme` swallows rate-limit (403) and 5xx errors as "no README" — re-raise every non-404 `GithubException` so the preview shows an error state; closes G3's one unmet clause · touches: src/ganger/core/github_client.py, src/ganger/tui/ui/miller_view.py · status: todo · deps: none
+  Filed 2026-11-19 from the G3 fan-out review (fixer dispositions 1 and 5). `get_readme` (`github_client.py:380-392`) turns every `GithubException` from `repo.get_readme()` into `readme_content=None`, so the pane cannot tell a real missing README from a failed fetch. G3 already never caches a `None` README, which limits the damage.
+
+- [ ] G13 Give `FolderCreationModal` an Escape-to-dismiss binding — since 1.1 the only keyboard ways out are Tab to Cancel or `ctrl+c` (quits the app); `ctrl+q` does not fire inside any `ModalScreen` · touches: src/ganger/tui/ui/modals/folder_creation_modal.py · status: todo · deps: none
+  Filed 2026-11-19 from the 1.1 (GQ) fan-out review. `Binding("ctrl+q", "force_quit")` at `app.py:81` is not a priority binding, so Textual's `_modal_binding_chain` drops it inside a modal; the modal has no BINDINGS, only a Cancel button (`folder_creation_modal.py:123,134`). This also corrects 1.1's note that "`ctrl+q` remains the force-quit escape hatch": true from the columns, not inside modals. Needs a `run_test()` pilot.
+
+- [ ] G15 Fix the stale `_consume_key` docstring — `app.py:987-988` still says `q` is a priority binding that can never be consumed, false since 1.1 · touches: src/ganger/tui/app.py · status: todo · deps: none
+  Filed 2026-11-19 from the 1.1 (GQ) fan-out review. Suggested text: "Priority bindings (e.g. Textual's default ctrl+c) are checked before the key is forwarded here at all, so they can never be consumed."
 
 ### Tier 2 — Overlay correctness + borrowed UX (yanger's paid-for fixes)
 
@@ -320,18 +271,14 @@ kept as headings; no `(P<n>)` priorities were assigned.
   applied to its handlers. *Impact Med (correctness) · Effort M · per-site
   judgment.*
 
-- [ ] G10 MCP cache-coverage signaling. `[C6]` · status: todo · deps: none
-  `[C6]` `mcp/tools.py` serves cached data
-  (`use_cache`, `:307`) but never tells the caller the result is cached or stale.
-  Add coverage/freshness fields to tool results so an LLM knows when it's seeing
-  cold data. Ganger already tracks the cache metadata (`SCHEMA_VERSION=3`), so this
-  is signaling, not new storage. *Impact Low-Med · Effort S.*
-
 - [ ] G11 MCP elicitation gates for mutating tools. `[C5]` · status: todo · deps: G6 G8
   `[C5]` Parity with yanger's
   gated-mutation approach: destructive MCP tools should elicit confirmation rather
   than act silently. Naturally follows G6 (undo) and G8 (custom commands).
   *Impact Med · Effort M.*
+
+- [ ] G14 MCP `delete_virtual_folder` on an unknown folder id reports success — check `cursor.rowcount == 0` after the DELETE and raise `CacheError` · touches: src/ganger/core/cache.py, tests/test_cache.py · status: todo · deps: none
+  Filed 2026-11-19 from the 1.2 (GD) fan-out review, fixer disposition 1 (rejected there as pre-existing and out of scope). Changes a pinned contract: `tests/test_cache.py::test_delete_nonexistent_folder` asserts the current no-error behavior and must be updated.
 
 ### Feature epic — Nested (hierarchical) folders (designed 2026-07-13)
 
@@ -454,6 +401,10 @@ None in the source.
 
 ## Changelog
 
+- **G3 — README preview in the third Miller column, done except one clause.** Merged 2026-11-19 at `6e4d18e` (`6f509de`, `7272392`; fan-out run `20261119-1900`). `PreviewPane` fetches the README in an exclusive worker: cache first (keyed by the GraphQL node id), `asyncio.to_thread(get_readme)` after a 0.2s debounce, loading / no-README / error states, a 30s sign-in wait that ends in an error, a rate-limit pre-check, and truncation at 10,000 characters; `app.py` unchanged. **Unmet clause:** "a fetch error must show as an error state, never as an empty README" fails for rate-limit and 5xx errors, which `get_readme` swallows. Carried by G12. Reviewed by agents only (planner, plan critic, 2 reviewers, fixer); no human code review.
+- **G10 — MCP cache-coverage signaling.** Merged 2026-11-19 at `7a68821` (`04c0c9a`, `c35cbad`). Five MCP read tools return a `cache` block (`source`, `synced_at`, `age_seconds`, `stale`, `complete`, counts) built from existing sync-state metadata; a live GitHub result is never stale, and an incomplete sync counts as stale. Agent-reviewed only.
+- **1.2 — GD, the delete-non-empty-folder guard moved into the cache layer.** Merged 2026-11-19 at `7a68821` (`04c0c9a`, `c35cbad`). `cache.delete_virtual_folder` raises `CacheError` for a folder that holds repos (view members plus hidden manual links) or is the `system` folder `all-stars`, so the TUI and MCP agree; the guard block is where N1 adds its sub-folder check. Shipped ahead of N1, not together with it. Open design point: a rule folder matching any repo cannot be deleted from either caller. Agent-reviewed only.
+- **1.1 — GQ, typing `q` no longer quits the app.** Merged 2026-11-19 at `62ae0a6` (`b00f9fb`). Dropped `priority=True` from the `q` binding at `app.py:73`; four `run_test()` pilots cover search, command mode, the new-folder modal, and `q` still quitting from the columns. Unplanned (one-line fix), agent-reviewed only. Follow-ups: G13, G15.
 - **G0 · Repaired the chord-prefix state machine.** `b61e8fd` (2026-07-12) — `on_key` delegated to `miller_view.handle_navigation()` *before* checking `_pending_command`, and the handled path returned early **without clearing the prefix**. A stale prefix therefore survived a navigation key and desynchronized every chord that followed: after `d`,`j` a single `d` completed a mutating `dd` (clipboard cut) the user never asked for, and `gg` needed a third `g`. `on_key` now resolves a live prefix before navigation, clears it on every path (including the new modal-screen guard), and has a three-way outcome — implemented → dispatch · advertised-but-unimplemented → honest `notify` · not-a-chord → fall through untouched. Also: chords no longer fire *through* an open modal (`gn` used to push a second folder-creation modal on top of the first), and `_consume_key()` uses `prevent_default()` rather than the decorative `event.stop()`. 20 new tests in `tests/test_tui_keys.py`; suite 259 → 279 committed.
 
   > **A false claim was made and retracted the same day, recorded because the lesson is
