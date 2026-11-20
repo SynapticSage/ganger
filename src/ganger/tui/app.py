@@ -70,7 +70,7 @@ class GangerApp(App):
 
     # Keybindings
     BINDINGS = [
-        Binding("q", "quit", "Quit", priority=True),
+        Binding("q", "quit", "Quit"),
         Binding("?", "help", "Help"),
         Binding(":", "command_mode", "Command"),
         Binding("/", "search", "Search"),
