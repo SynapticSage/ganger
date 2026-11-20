@@ -228,6 +228,8 @@ class TestToolCaching:
 
         server.cache.set_starred_repos.assert_not_awaited()
         assert result["count"] == 1
+        assert result["cache"]["source"] == "github"
+        assert result["cache"]["stale"] is False  # a live result is never stale
 
     @pytest.mark.asyncio
     async def test_list_starred_repos_slices_cached_results_for_max_count(self):
@@ -254,6 +256,11 @@ class TestToolCaching:
         server.github_client.get_starred_repos.assert_not_called()
         assert result["count"] == 1
         assert result["repos"][0]["id"] == "1"
+        # A cache hit with no recorded sync time: freshness unknown, so stale.
+        assert result["cache"]["source"] == "cache"
+        assert result["cache"]["synced_at"] is None
+        assert result["cache"]["age_seconds"] is None
+        assert result["cache"]["stale"] is True
 
 
 def _real_ganger_server(cache):
@@ -397,6 +404,28 @@ class TestCacheSignaling:
         assert result["cache"]["source"] == "cache"
         assert result["cache"]["stale"] is True
         assert result["cache"]["age_seconds"] > real_cache.ttl_seconds
+
+    @pytest.mark.asyncio
+    async def test_incomplete_sync_over_old_rows_is_stale(self, real_cache):
+        """A refresh that stamped the sync state, then failed, must not read as fresh.
+
+        data_loader writes complete=False before fetching; if the fetch fails the
+        old rows stay, and updated_at is now about 0 seconds old.
+        """
+        gs = _real_ganger_server(real_cache)
+        await real_cache.set_starred_repos([_repo("1")])
+        await real_cache.set_starred_sync_state(
+            cached_count=0, total_count=None, cursor=None, complete=False
+        )
+
+        result = await _handle_tool_call("list_starred_repos", {"use_cache": True}, gs)
+
+        info = result["cache"]
+        assert result["count"] == 1
+        assert info["source"] == "cache"
+        assert 0 <= info["age_seconds"] < 60
+        assert info["complete"] is False
+        assert info["stale"] is True
 
     @pytest.mark.asyncio
     async def test_never_synced_cache_is_stale(self, real_cache):

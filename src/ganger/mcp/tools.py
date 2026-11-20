@@ -29,9 +29,11 @@ async def _cache_info(cache: Any, source: str) -> Dict[str, Any]:
         "source": source,  # where THIS result came from: "cache" or "github"
         "synced_at": synced_at.isoformat() if synced_at else None,
         "age_seconds": age,
-        # A live GitHub result is never stale; cached data is stale past the TTL
-        # or when freshness is unknown.
-        "stale": source == "cache" and (age is None or age > cache.ttl_seconds),
+        # A live GitHub result is never stale; cached data is stale past the TTL,
+        # when freshness is unknown, or when the last sync did not finish
+        # (updated_at is stamped at the start of every refresh, even a failed one).
+        "stale": source == "cache"
+        and (age is None or age > cache.ttl_seconds or not state["complete"]),
         "complete": state["complete"],
         "cached_count": state["cached_count"],
         "total_count": state["total_count"],
@@ -285,7 +287,7 @@ def register_tools(server: Server, ganger_server: Any) -> None:
             ),
             Tool(
                 name="get_cache_stats",
-                description="Get cache statistics (repo count, folder count, cache age). 'cache.synced_at' is the last full sync; 'oldest_cache' is only the oldest row write.",
+                description="Get cache statistics (repo count, folder count, cache age). 'cache.synced_at' is the last sync-state write, not necessarily a finished sync: check 'cache.complete'. 'oldest_cache' is only the oldest row write.",
                 inputSchema={"type": "object", "properties": {}},
             ),
         ]
