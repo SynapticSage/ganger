@@ -418,6 +418,12 @@ class PreviewPane(ScrollableContainer):
     # worker during this sleep, so passed-over repos cost no API calls.
     README_FETCH_DELAY = 0.2
     SIGN_IN_POLL_INTERVAL = 0.5
+    # A failed sign-in is final for the session (Ctrl+R does not retry it),
+    # so stop waiting and show the README as unavailable.
+    SIGN_IN_TIMEOUT = 30.0
+    # Markdown parses and mounts on the event loop (~1s per 35k characters
+    # in Textual 0.47.1), so longer READMEs are cut to keep j/k responsive.
+    README_MAX_CHARS = 10_000
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -519,11 +525,33 @@ class PreviewPane(ScrollableContainer):
                 await self._show_readme_slot(
                     repo, Static(waiting, classes="readme-slot readme-loading")
                 )
+                waited = 0.0
                 while client is None:
+                    if waited >= self.SIGN_IN_TIMEOUT:
+                        offline = Text(
+                            "README unavailable offline: GitHub sign-in did not complete"
+                        )
+                        await self._show_readme_slot(
+                            repo, Static(offline, classes="readme-slot readme-error")
+                        )
+                        return
                     await asyncio.sleep(self.SIGN_IN_POLL_INTERVAL)
+                    waited += self.SIGN_IN_POLL_INTERVAL
                     client, cache, ttl = self._readme_backends()
 
             await asyncio.sleep(self.README_FETCH_DELAY)
+            # get_readme would time.sleep() in the worker thread until the
+            # reset, and cancelling the worker does not free that thread.
+            limiter = client.rate_limiter
+            if limiter.should_wait() and limiter.get_wait_time() > 0:
+                limited = Text(
+                    f"README unavailable: GitHub rate limit reached, resets at "
+                    f"{limiter.reset_time:%H:%M}"
+                )
+                await self._show_readme_slot(
+                    repo, Static(limited, classes="readme-slot readme-error")
+                )
+                return
             metadata = await asyncio.to_thread(client.get_readme, repo.full_name)
 
             # get_readme reports any GitHub error on the README itself as "no
@@ -543,12 +571,21 @@ class PreviewPane(ScrollableContainer):
     async def _show_readme(self, repo: StarredRepo, metadata) -> None:
         """Render a RepoMetadata (or None) into the README slot."""
         if metadata is None or metadata.readme_content is None:
-            widget = Static(Text("No README"), classes="readme-slot readme-empty")
-        elif metadata.readme_format == "markdown":
-            widget = Markdown(metadata.readme_content, classes="readme-slot readme")
+            await self._show_readme_slot(
+                repo, Static(Text("No README"), classes="readme-slot readme-empty")
+            )
+            return
+        content = metadata.readme_content
+        if len(content) > self.README_MAX_CHARS:
+            content = (
+                content[: self.README_MAX_CHARS]
+                + f"\n\n(README truncated at {self.README_MAX_CHARS:,} characters)\n"
+            )
+        if metadata.readme_format == "markdown":
+            widget = Markdown(content, classes="readme-slot readme")
         else:
             # Text(), not a str: README text may contain `[` (Rich markup).
-            widget = Static(Text(metadata.readme_content), classes="readme-slot readme")
+            widget = Static(Text(content), classes="readme-slot readme")
         await self._show_readme_slot(repo, widget)
 
     async def _show_readme_slot(self, repo: StarredRepo, widget: Widget) -> None:

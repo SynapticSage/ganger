@@ -15,6 +15,7 @@ from ganger.core.exceptions import GangerError
 from ganger.core.models import RepoMetadata, StarredRepo
 from ganger.tui.app import GangerApp
 from ganger.tui.ui.miller_view import MillerView, PreviewPane
+from ganger.utils.rate_limiter import RateLimiter
 from textual.app import App, ComposeResult
 from textual.widgets import Markdown, Static
 from textual.widgets._markdown import MarkdownBlock
@@ -33,6 +34,7 @@ class StubClient:
         self.error = error
         self.gates = {}  # full_name -> threading.Event to block on
         self.calls = []
+        self.rate_limiter = RateLimiter()
 
     def get_readme(self, full_name):
         self.calls.append(full_name)
@@ -269,6 +271,111 @@ async def test_repo_selection_through_miller_view_shows_readme():
         miller = app.query_one(MillerView)
         await miller.repo_column.set_repos([make_repo()])
         await wait_for(pilot, lambda: "via miller view" in markdown_text(miller.preview_pane))
+
+
+@pytest.mark.asyncio
+async def test_failed_sign_in_ends_in_error_state(monkeypatch):
+    """A failed sign-in is final for the session, so the wait must end."""
+    monkeypatch.setattr(PreviewPane, "SIGN_IN_TIMEOUT", 0.3)
+    app = PreviewHostApp(api_client=None)
+    async with app.run_test() as pilot:
+        pane = app.query_one(PreviewPane)
+        await pane.show_repo(make_repo())
+        await wait_for(pilot, lambda: pane.query(".readme-error"))
+        assert "offline" in slot_text(pane, ".readme-error")
+        assert not pane.query(".readme-loading")
+        assert not pane.query(".readme-empty")
+
+
+@pytest.mark.asyncio
+async def test_exhausted_rate_limit_shows_error_without_fetching():
+    """get_readme would time.sleep() until reset inside a to_thread worker."""
+    client = StubClient({"octo/hello": readme("never fetched")})
+    client.rate_limiter.quota_used = client.rate_limiter.hourly_quota
+    client.rate_limiter.reset_time = datetime.now() + timedelta(minutes=30)
+    app = PreviewHostApp(api_client=client)
+    async with app.run_test() as pilot:
+        pane = app.query_one(PreviewPane)
+        await pane.show_repo(make_repo())
+        await wait_for(pilot, lambda: pane.query(".readme-error"))
+        assert "rate limit" in slot_text(pane, ".readme-error")
+        assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_finishing_after_selection_moved_is_dropped():
+    """The current_repo guard in _show_readme_slot, isolated from worker cancel.
+
+    show_repo(B) sets current_repo before it cancels A's worker, so A's fetch
+    can land in that window. Moving current_repo without starting B's worker
+    reproduces that window deterministically.
+    """
+    client = StubClient({"octo/a": readme("README of A")})
+    client.gates["octo/a"] = threading.Event()
+    app = PreviewHostApp(api_client=client)
+    try:
+        async with app.run_test() as pilot:
+            pane = app.query_one(PreviewPane)
+            await pane.show_repo(make_repo("R_a", "octo/a"))
+            await wait_for(pilot, lambda: "octo/a" in client.calls)
+
+            pane.current_repo = make_repo("R_b", "octo/b")
+            client.release_all()
+            await wait_for(pilot, lambda: len(app.workers) == 0)
+            assert "README of A" not in markdown_text(pane)
+            assert pane.query(".readme-loading")
+    finally:
+        client.release_all()
+
+
+@pytest.mark.asyncio
+async def test_large_readme_is_truncated():
+    """Markdown parses and mounts on the event loop: ~1s per 35k characters."""
+    body = "".join(f"- item {i}\n" for i in range(5000)) + "- LAST LINE\n"
+    client = StubClient({"octo/hello": readme(body)})
+    app = PreviewHostApp(api_client=client)
+    async with app.run_test() as pilot:
+        pane = app.query_one(PreviewPane)
+        await pane.show_repo(make_repo())
+        await wait_for(pilot, lambda: "truncated" in markdown_text(pane))
+        assert "LAST LINE" not in markdown_text(pane)
+        assert "item 0" in markdown_text(pane)
+
+
+class HeadlessMillerGangerApp(GangerApp):
+    """The real GangerApp key dispatch over a real MillerView, minus auth and data load."""
+
+    CSS_PATH = None
+
+    def __init__(self, client, **kwargs):
+        super().__init__(**kwargs)
+        self._stub_client = client
+
+    async def on_mount(self, event) -> None:
+        # Textual runs every on_mount in the MRO; prevent_default() stops GangerApp's.
+        event.prevent_default()
+        self.api_client = self._stub_client
+        self.miller_view = self.query_one(MillerView)
+
+    def compose(self) -> ComposeResult:
+        yield MillerView(id="miller-view")
+
+
+@pytest.mark.asyncio
+async def test_j_key_moves_preview_to_next_repo(tmp_path):
+    client = StubClient({
+        "octo/a": readme("README of A"),
+        "octo/b": readme("README of B"),
+    })
+    app = HeadlessMillerGangerApp(client, config_dir=tmp_path)
+    async with app.run_test() as pilot:
+        miller = app.miller_view
+        miller.focused_column = 1
+        await miller.repo_column.set_repos([make_repo("R_a", "octo/a"), make_repo("R_b", "octo/b")])
+        await pilot.press("j")
+        await wait_for(pilot, lambda: "README of B" in markdown_text(miller.preview_pane))
+        assert miller.preview_pane.current_repo.full_name == "octo/b"
+        assert client.calls == ["octo/b"]
 
 
 def test_ganger_app_exposes_readme_backends(tmp_path):
