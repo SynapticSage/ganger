@@ -72,3 +72,4 @@ temp/
 
 # Run journal — internal engineering notes, kept local (this repo is public)
 journal/
+.claude/worktrees/
