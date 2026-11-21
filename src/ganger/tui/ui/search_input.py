@@ -37,34 +37,42 @@ class SearchInput(Container):
         display: block;
     }
 
+    /* "/" label + input + hint share the single content row inside the tall border.
+       (The default vertical layout stacked 3 widgets in a 1-row container, clipping
+       the Input's text row out of the widget — typed search text was never
+       composited.) */
+    SearchInput .search-container {
+        layout: horizontal;
+        height: 1;
+    }
+
     SearchInput Input {
-        width: 100%;
+        width: 1fr;
+        height: 1;
         background: black !important;
         color: white !important;
         text-style: not dim !important;
-        border: tall $accent;
+        border: none;
     }
 
     SearchInput Input:focus {
-        border: tall $primary;
+        /* MUST stay border: none. A Textual border consumes one full row top AND
+           bottom, so a border inside this height:1 Input leaves 0 content rows —
+           the typed query is never composited (the "typing is invisible" bug). The
+           visible frame comes from the SearchInput container's own border. */
+        border: none;
         color: white !important;
         background: rgb(20, 20, 20) !important;
         text-style: not dim !important;
     }
 
-    /* Override ALL internal Input elements */
-    SearchInput Input * {
-        color: white !important;
-    }
+    /* NOTE: no `SearchInput Input *` global color override and no .input--cursor
+       override here. Both hit Textual's component classes — the white-on-white
+       cursor made the character under the cursor invisible. */
 
     /* Target internal input elements */
     SearchInput Input > .input--placeholder {
         color: gray !important;
-    }
-
-    SearchInput Input > .input--cursor {
-        color: white !important;
-        background: white !important;
     }
 
     SearchInput Input .input--suggestion {

@@ -88,32 +88,34 @@ class CommandInput(Container):
     CommandInput > Input {
         width: 100%;
         height: 1;
-        margin-top: 1;
+        /* No margin-top: the container's `border-top` already consumes one of the 3
+           rows, leaving exactly 2 content rows for the hint + input. A margin-top
+           pushed the input into a 3rd row that gets clipped away (input invisible). */
         color: white !important;
         background: black !important;
         text-style: not dim !important;
-        border: tall $accent;
+        border: none;
     }
 
     CommandInput > Input:focus {
-        border: tall $primary;
+        /* MUST stay border: none. A Textual border consumes one full row top AND
+           bottom, so any border inside this height:1 Input leaves 0 content rows —
+           the value text is never composited (the "typing is invisible" bug: only
+           the container's border-top line was painted). */
+        border: none;
         color: white !important;
         background: rgb(20, 20, 20) !important;
         text-style: not dim !important;
-    }
-
-    CommandInput Input * {
-        color: white !important;
     }
 
     CommandInput Input > .input--placeholder {
         color: gray !important;
     }
 
-    CommandInput Input > .input--cursor {
-        color: white !important;
-        background: white !important;
-    }
+    /* NOTE: no `CommandInput Input *` global color override and no .input--cursor
+       override here. Both hit Textual's component classes — the white-on-white
+       cursor made the character under the cursor invisible; the theme default
+       renders it correctly. */
 
     CommandInput Input .input--suggestion {
         color: darkgray !important;
@@ -166,6 +168,13 @@ class CommandInput(Container):
             self.input_widget.styles.background = "rgb(0,0,0)"
             self.input_widget.styles.text_style = "bold"
             self.input_widget.focus()
+            # Place the cursor AFTER the prefilled ":" deterministically. Textual
+            # 0.47.1 has no `select_on_focus`; if the Input was already focused
+            # (e.g. auto-focused on mount while value was empty), focus() is a no-op
+            # and Input._on_focus never re-runs — leaving the cursor at 0, so the
+            # first keystrokes get inserted BEFORE the ":". The command would then
+            # read e.g. "help:" and silently fail the startswith(":") submit gate.
+            self.input_widget.cursor_position = len(initial_text)
             self._update_hint(initial_text)
 
     def hide(self) -> None:
@@ -260,9 +269,14 @@ class CommandInput(Container):
             event.stop()
 
         elif event.key == "tab":
-            # Accept suggestion
-            if self.input_widget and self.input_widget.suggestion:
-                self.input_widget.value = self.input_widget.suggestion
+            # Accept the current auto-suggestion. Textual exposes NO public accessor
+            # for the computed suggestion — it lives on the private reactive
+            # `_suggestion` (verified present on Textual 0.47.1). There is no
+            # `Input.suggestion`, which is why the old code crashed with
+            # AttributeError on every Tab press.
+            suggestion = getattr(self.input_widget, "_suggestion", "") if self.input_widget else ""
+            if suggestion:
+                self.input_widget.value = suggestion
                 self.input_widget.cursor_position = len(self.input_widget.value)
             event.stop()
 
