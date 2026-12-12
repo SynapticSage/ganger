@@ -13,6 +13,13 @@ from ganger.tui.ui.modals import FolderCreationModal
 pytestmark = pytest.mark.asyncio
 
 
+# The stub below overrides a private GangerApp method. If app.py renames it, the
+# override would silently stop applying and the tests would try OAuth: fail loudly.
+assert hasattr(GangerApp, "_background_initialize"), (
+    "GangerApp._background_initialize is gone; update OfflineGangerApp's auth stub"
+)
+
+
 class OfflineGangerApp(GangerApp):
     """The real app and on_mount (temp cache, default folders), minus auth and network."""
 
@@ -83,6 +90,40 @@ async def test_create_button_creates_folder(tmp_path):
         await wait_for(pilot, lambda: "zzt" in column_names(app))
         assert not isinstance(app.screen, FolderCreationModal)
         assert "zzt" in [f.name for f in await app.folder_manager.get_all_folders()]
+
+
+async def test_tags_are_split_and_lowercased(tmp_path):
+    app = OfflineGangerApp(config_dir=tmp_path)
+    async with app.run_test() as pilot:
+        await wait_for(pilot, lambda: app.folders_loaded)
+
+        await open_modal(app, pilot)
+        await type_name(pilot, "kb")
+        await pilot.press("enter", "enter")  # name -> description -> tags
+        await pilot.press(*"Rust, QMK ,,firmware")
+        await pilot.press("enter")
+
+        await wait_for(pilot, lambda: "kb" in column_names(app))
+        folders = {f.name: f for f in await app.folder_manager.get_all_folders()}
+        assert folders["kb"].auto_tags == ["rust", "qmk", "firmware"]
+
+
+async def test_cancel_button_dismisses_without_creating(tmp_path):
+    app = OfflineGangerApp(config_dir=tmp_path)
+    async with app.run_test() as pilot:
+        await wait_for(pilot, lambda: app.folders_loaded)
+        before = [f.name for f in await app.folder_manager.get_all_folders()]
+
+        await open_modal(app, pilot)
+        await type_name(pilot, "nope")
+        # name -> description -> tags -> Create -> Cancel
+        await pilot.press("tab", "tab", "tab", "tab")
+        assert app.focused is app.screen.query_one("#cancel")
+        await pilot.press("enter")
+
+        await wait_for(pilot, lambda: not isinstance(app.screen, FolderCreationModal))
+        assert app.return_code is None
+        assert [f.name for f in await app.folder_manager.get_all_folders()] == before
 
 
 @pytest.mark.parametrize(
