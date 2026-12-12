@@ -132,9 +132,24 @@ class FolderManager:
             This only deletes the folder, not the repos themselves
 
         Raises:
-            CacheError: if the folder is a system folder or still holds repos.
+            CacheError: if the folder is a system folder, has sub-folders,
+                still holds repos, or does not exist.
         """
         await self.cache.delete_virtual_folder(folder_id)
+
+    async def reparent_folder(self, folder_id: str, new_parent_id: Optional[str]) -> None:
+        """
+        Move a folder under another folder, or to the top level (None).
+
+        Container semantics: a move never changes any folder's repos; a rule
+        folder still matches against all stars wherever it sits. One cache
+        call, so a future undo stack can wrap it as a single operation.
+
+        Raises:
+            CacheError: if either folder does not exist, a system folder is
+                moved or given as the parent, or the move would make a cycle.
+        """
+        await self.cache.set_folder_parent(folder_id, new_parent_id)
 
     async def get_folder_repos(self, folder_id: str) -> List[StarredRepo]:
         """
