@@ -1038,7 +1038,12 @@ class PersistentCache:
             )
 
         async with self._connect() as db:
-            await db.execute("DELETE FROM virtual_folders WHERE id = ?", (folder_id,))
+            cursor = await db.execute(
+                "DELETE FROM virtual_folders WHERE id = ?", (folder_id,)
+            )
+            # Another process (TUI vs MCP) may have deleted it since the guard.
+            if cursor.rowcount == 0:
+                raise CacheError(f"Folder {folder_id!r} not found")
             # folder_repos entries are deleted automatically via CASCADE
             await db.commit()
 

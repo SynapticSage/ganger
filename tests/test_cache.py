@@ -500,6 +500,40 @@ class TestCacheCleanup:
         assert await cache.get_virtual_folders() == []
 
     @pytest.mark.asyncio
+    async def test_delete_folder_removed_after_guard_raises(
+        self, cache, sample_folder, monkeypatch
+    ):
+        """A folder deleted between the guard and the DELETE (TUI vs MCP) raises (G14)."""
+        from contextlib import asynccontextmanager
+
+        await cache.create_virtual_folder(sample_folder)
+        real_connect = cache._connect
+
+        class RacingConnection:
+            """Deletes the row itself just before the cache's own DELETE runs."""
+
+            def __init__(self, db):
+                self._db = db
+
+            def __getattr__(self, name):
+                return getattr(self._db, name)
+
+            async def execute(self, sql, *args):
+                if sql.startswith("DELETE FROM virtual_folders"):
+                    await self._db.execute(*((sql,) + args))
+                    await self._db.commit()
+                return await self._db.execute(sql, *args)
+
+        @asynccontextmanager
+        async def racing_connect(**kwargs):
+            async with real_connect(**kwargs) as db:
+                yield RacingConnection(db)
+
+        monkeypatch.setattr(cache, "_connect", racing_connect)
+        with pytest.raises(CacheError, match="not found"):
+            await cache.delete_virtual_folder(sample_folder.id)
+
+    @pytest.mark.asyncio
     async def test_delete_rowless_all_stars_is_system_folder(self, cache):
         """all-stars without a row is still the implicit system folder, not 'not found'."""
         with pytest.raises(CacheError, match="system folder"):
