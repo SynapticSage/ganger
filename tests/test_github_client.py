@@ -11,7 +11,12 @@ import pytest
 from ganger.core.github_client import GitHubAPIClient
 from ganger.core.auth import GitHubAuth
 from ganger.core.models import StarredRepo, RepoMetadata
-from ganger.core.exceptions import RepoNotFoundError, AuthenticationError, RateLimitExceededError
+from ganger.core.exceptions import (
+    AuthenticationError,
+    GangerError,
+    RateLimitExceededError,
+    RepoNotFoundError,
+)
 
 
 @pytest.fixture
@@ -181,6 +186,36 @@ class TestGitHubAPIClient:
 
         assert metadata is not None
         assert metadata.readme_content is None
+
+    @patch("ganger.core.github_client.GhApi")
+    def test_get_readme_rate_limit_raises(self, mock_ghapi, mock_auth, mock_repo):
+        """A rate-limited README fetch raises instead of reading as 'no README' (G12)."""
+        from github import RateLimitExceededException
+
+        mock_repo.get_readme.side_effect = RateLimitExceededException(
+            403, {"message": "API rate limit exceeded for user"}, {}
+        )
+        mock_auth.get_github_client.return_value.get_repo.return_value = mock_repo
+
+        client = GitHubAPIClient(mock_auth)
+        # Same typed error list_starred and search_repos raise for a rate-limit 403.
+        with pytest.raises(RateLimitExceededError, match="rate limit"):
+            client.get_readme("octocat/Hello-World")
+
+    @patch("ganger.core.github_client.GhApi")
+    def test_get_readme_server_error_raises(self, mock_ghapi, mock_auth, mock_repo):
+        """A 5xx on the README fetch raises instead of reading as 'no README' (G12)."""
+        from github import GithubException
+
+        mock_repo.get_readme.side_effect = GithubException(502, {"message": "Bad Gateway"})
+        mock_auth.get_github_client.return_value.get_repo.return_value = mock_repo
+
+        client = GitHubAPIClient(mock_auth)
+        with pytest.raises(GangerError) as excinfo:
+            client.get_readme("octocat/Hello-World")
+        assert not isinstance(excinfo.value, RepoNotFoundError)
+        assert str(excinfo.value).startswith("Error fetching README")
+        assert "Bad Gateway" in str(excinfo.value)
 
     @patch("ganger.core.github_client.GhApi")
     def test_search_repos(self, mock_ghapi, mock_auth, mock_repo):

@@ -554,8 +554,9 @@ class PreviewPane(ScrollableContainer):
                 return
             metadata = await asyncio.to_thread(client.get_readme, repo.full_name)
 
-            # get_readme reports any GitHub error on the README itself as "no
-            # README", so only a real README is cached.
+            # get_readme raises on a failed fetch; readme_content None means the
+            # repo has no README. Only a real README is cached, so one added
+            # later still shows up.
             if cache and metadata and metadata.readme_content is not None:
                 try:
                     await cache.set_repo_metadata(dataclasses.replace(metadata, repo_id=repo.id))
