@@ -54,6 +54,7 @@ from .messages import (
 from .ui.modals import FolderCreationModal, FolderCreated
 
 from .keybindings import registry
+from .commands import HANDLERS
 from ..config.settings import Settings
 
 
@@ -711,14 +712,11 @@ class GangerApp(App):
                 self.notify(f"Unknown command: {cmd_name}", severity="error")
                 return
 
-            # Handle built-in commands
-            if cmd_name == "quit" or cmd_name == "q":
-                self.exit()
-            elif cmd_name == "help":
-                self.action_help()
-            else:
-                # TODO: Implement command handlers
-                self.notify(f"Command '{cmd_name}' not yet implemented", timeout=2)
+            handler = HANDLERS.get(cmd.name)
+            if handler is None:
+                self.notify(f"Command '{cmd.name}' not yet implemented", timeout=2)
+                return
+            await handler(self, args)
 
         except Exception as e:
             logger.error(f"Error executing command '{command}': {e}", exc_info=True)
@@ -744,18 +742,8 @@ class GangerApp(App):
     async def on_refresh_requested(self, message: RefreshRequested) -> None:
         """Handle refresh requests."""
         try:
-            if message.refresh_all:
-                # Force refresh from GitHub API
-                self.notify("Syncing with GitHub...", timeout=2)
-                await self.initialize_data(force_refresh=True)
-            else:
-                # Just refresh current view
-                if self.current_folder:
-                    repos = await self.folder_manager.get_folder_repos(self.current_folder.id)
-                    if self.miller_view:
-                        await self.miller_view.set_repos(repos)
-
-                self.notify("Refreshed", timeout=1)
+            # Same handler as `:refresh [all]`, so the keys and the palette agree.
+            await HANDLERS["refresh"](self, ["all"] if message.refresh_all else [])
 
         except Exception as e:
             logger.error(f"Refresh error: {e}", exc_info=True)
@@ -984,8 +972,9 @@ class GangerApp(App):
         and this App is the root of the chain. `App._on_key` — which runs
         `check_bindings()` — is dispatched from the same MRO walk as this handler and
         ignores `_stop_propagation`; only `prevent_default()` sets `_no_default_action`,
-        which is what actually breaks that loop. Priority bindings (`q`) are checked
-        before the key is forwarded here at all, so they can never be consumed.
+        which is what actually breaks that loop. Priority bindings (e.g. Textual's default
+        ctrl+c) are checked before the key is forwarded here at all, so they can never
+        be consumed.
         """
         event.prevent_default()
         event.stop()

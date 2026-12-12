@@ -13,6 +13,7 @@ from textual.binding import Binding
 from textual import events
 
 from ..keybindings import registry
+from ..commands import HANDLERS
 
 
 class HelpOverlay(Container):
@@ -164,10 +165,16 @@ class HelpOverlay(Container):
         lines.append("")
 
         for cmd in sorted(registry.get_all_commands(), key=lambda c: c.name):
-            lines.append(
-                f"  [bold green]:{cmd.name}[/bold green]  "
-                f"{cmd.description}"
-            )
+            # Implemented-ness is derived from HANDLERS, never a hand-kept flag (S1).
+            if cmd.name in HANDLERS:
+                lines.append(
+                    f"  [bold green]:{cmd.name}[/bold green]  "
+                    f"{cmd.description}"
+                )
+            else:
+                lines.append(
+                    f"  [dim]:{cmd.name}  {cmd.description}  (not yet implemented)[/dim]"
+                )
             lines.append(f"    [dim]{cmd.syntax}[/dim]")
 
             # Show first example
