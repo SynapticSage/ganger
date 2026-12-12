@@ -136,6 +136,7 @@ kept as headings; no `(P<n>)` priorities were assigned.
   From the source's sequencing constraints:
   - **G0 → G1 → G2** is forced. G0 unblocks `:` (G1's only entry point); G2's `ga` /
     `gR` / `gb` must call G1's `HANDLERS` rather than reimplement them inline.
+  - **Note from G1 (2026-12-12):** some chords need arguments, so `CHORD_TO_COMMAND` values must carry them, e.g. `'gR': ('refresh', ['all'])`; a bare command name would make `gR` run `:refresh` on the current folder.
 
 - [ ] G1 Wire the `:` command palette. `[B1]` · status: todo · deps: G0 1.1
   `[B1]` Only `:quit`/`:help` work;
@@ -177,15 +178,7 @@ kept as headings; no `(P<n>)` priorities were assigned.
     about *docs tone* in two markdown files; the help overlay is **runtime UI** and
     is the exact surface the guiding theme indicts. Wiring 7/15 and leaving 8
     advertised-unmarked would half-close the trust gap and call it done.
-
-- [ ] G12 `github_client.get_readme` swallows rate-limit (403) and 5xx errors as "no README" — re-raise every non-404 `GithubException` so the preview shows an error state; closes G3's one unmet clause · touches: src/ganger/core/github_client.py, src/ganger/tui/ui/miller_view.py · status: todo · deps: none
-  Filed 2026-11-19 from the G3 fan-out review (fixer dispositions 1 and 5). `get_readme` (`github_client.py:380-392`) turns every `GithubException` from `repo.get_readme()` into `readme_content=None`, so the pane cannot tell a real missing README from a failed fetch. G3 already never caches a `None` README, which limits the damage.
-
-- [ ] G13 Give `FolderCreationModal` an Escape-to-dismiss binding — since 1.1 the only keyboard ways out are Tab to Cancel or `ctrl+c` (quits the app); `ctrl+q` does not fire inside any `ModalScreen` · touches: src/ganger/tui/ui/modals/folder_creation_modal.py · status: todo · deps: none
-  Filed 2026-11-19 from the 1.1 (GQ) fan-out review. `Binding("ctrl+q", "force_quit")` at `app.py:81` is not a priority binding, so Textual's `_modal_binding_chain` drops it inside a modal; the modal has no BINDINGS, only a Cancel button (`folder_creation_modal.py:123,134`). This also corrects 1.1's note that "`ctrl+q` remains the force-quit escape hatch": true from the columns, not inside modals. Needs a `run_test()` pilot.
-
-- [ ] G15 Fix the stale `_consume_key` docstring — `app.py:987-988` still says `q` is a priority binding that can never be consumed, false since 1.1 · touches: src/ganger/tui/app.py · status: todo · deps: none
-  Filed 2026-11-19 from the 1.1 (GQ) fan-out review. Suggested text: "Priority bindings (e.g. Textual's default ctrl+c) are checked before the key is forwarded here at all, so they can never be consumed."
+  - **Partial progress merged 2026-12-12** at `95bf614` (`5a08338`, `040736d`; fan-out run `20261212-0147`, agent-reviewed only): `:quit :help :refresh :cache :stats :auto :rate` run through `HANDLERS` in `src/ganger/tui/commands/handlers.py`; `:q` works through a registry alias; `Command.handler` is deleted; the help overlay dims the 8 commands with no handler; ctrl+r now shares `:refresh`. **Still open:** `:cache clear` is parked and refuses with a warning, because the only existing wipe (`invalidate_repos`) cascades to folder memberships and user tags. Options: clear only README/metadata rows (needs a cache.py method), mark the sync stale via `set_starred_sync_state` (deletes nothing), or a confirmed full wipe. Also open: whether `:auto` should ship before S4 (auto-categorize downgrades manual hybrid-folder links); a strict xfail in `tests/test_tui_commands.py` pins S4.
 
 ### Tier 2 — Overlay correctness + borrowed UX (yanger's paid-for fixes)
 
@@ -277,9 +270,6 @@ kept as headings; no `(P<n>)` priorities were assigned.
   than act silently. Naturally follows G6 (undo) and G8 (custom commands).
   *Impact Med · Effort M.*
 
-- [ ] G14 MCP `delete_virtual_folder` on an unknown folder id reports success — check `cursor.rowcount == 0` after the DELETE and raise `CacheError` · touches: src/ganger/core/cache.py, tests/test_cache.py · status: todo · deps: none
-  Filed 2026-11-19 from the 1.2 (GD) fan-out review, fixer disposition 1 (rejected there as pre-existing and out of scope). Changes a pinned contract: `tests/test_cache.py::test_delete_nonexistent_folder` asserts the current no-error behavior and must be updated.
-
 ### Feature epic — Nested (hierarchical) folders (designed 2026-07-13)
 
 Net-new feature, not a trust-gap fix. Design produced by a Fable architect pass against
@@ -338,24 +328,6 @@ policy) — the exact advertise-what-isn't-real failure this roadmap exists to e
 change is one nullable column with zero membership-query changes, so the hack saves less
 than it appears to.
 
-- [ ] N1 Schema + core (the data model, fully tested before any UI) · status: todo · deps: 1.2
-  *Effort S-M ·
-  ships alone.* `SCHEMA_VERSION = 4`; `_migrate_v3_to_v4` adds one nullable column
-  `virtual_folders.parent_id TEXT REFERENCES virtual_folders(id)` via the existing
-  `_safe_add_column` + an index (additive, idempotent; pre-v4 folders keep `parent_id
-  NULL` == top-level, so a flat layout renders identically). `_repair_folder_parents`
-  runs every `initialize()` beside `_repair_folder_kinds` (`cache.py:449`): dangling
-  parent → NULL, system-folder-with-parent → NULL, child-of-system → NULL, hand-edited
-  cycle → cut + log. `VirtualFolder` gains `parent_id: Optional[str] = None` (+ `to_dict`).
-  New cache methods: `set_folder_parent` (cycle-safe via a `WITH RECURSIVE` ancestor
-  walk — refuse if the new parent is a descendant), `get_child_folder_ids`,
-  `get_descendant_folder_ids`. New pure module `core/folder_tree.py` (`flatten_tree`,
-  `ancestors_of` — no I/O, fully unit-testable). `folder_manager.reparent_folder` shaped
-  as a single-call mutation so **G6**'s future `OperationStack` can wrap it. **Bundle
-  GD's delete guard here** — N1's non-leaf guard lands in the same
-  `cache.delete_virtual_folder`. MCP `list_folders` passes through `parent_id` + a derived
-  `path`. TUI still renders flat (nothing hidden = nothing dishonest).
-
 - [ ] N2 TUI read path · status: todo · deps: N1
   *Effort M (pilot tests dominate).* `FolderColumn` renders the
   tree flattened with indentation + `▸`/`▾` expand/collapse markers (`collapsed: set[str]`),
@@ -390,9 +362,6 @@ than it appears to.
 
 - [ ] D1.1 Remove the `Modified:` header lines from the TUI source (the trivial cleanup inside source D1) · status: todo · deps: GATE-D1-headers
 
-- [ ] R1 (P1) `gn` creates no folder: `FolderCreationModal` posts `FolderCreated` on itself and dismisses on the next line, so `GangerApp.on_folder_created` never runs · acceptance: a `run_test()` pilot over the real `GangerApp` presses `gn`, types a folder name, submits, and asserts the folder exists in the cache and in the folder column; the modal returns its values through `dismiss(result)` (or posts on the app), not a message on the dismissed screen · deps: none · status: todo
-  Promoted 2026-12-12 from (S24) in `## Proposed` (ganger self-audit, 2026-12-10), which reproduced it on Textual 0.47.1 in three pilot trials. Code: `self.post_message(FolderCreated(...))` then `self.dismiss()` in `src/ganger/tui/ui/modals/folder_creation_modal.py`; handler `on_folder_created` at `src/ganger/tui/app.py:822`, pushed at `app.py:646`. Do before G13 (Escape closes the same modal) and N3 (nested-folder write paths, which extend this modal). Touches `folder_creation_modal.py` and `app.py`.
-
 ## Proposed
 
 - **(S1) Help overlay should DERIVE implemented-ness from the dispatch tables.** The help overlay auto-generates from the registry (`help_overlay.py:134-176`), so it advertises everything registered whether or not it works — that is the trust gap, at its source. The obvious fix (add `implemented: bool` to `Keybinding`/`Command`) is **rejected**: it would be a *fourth* hand-maintained truth table alongside `BINDINGS`, `handle_navigation` and `_dispatch_chord`, and it can go stale in the direction that matters — claiming "implemented" when it isn't. Instead derive it: `key in CHORD_TO_COMMAND or key in NAV_KEYS or key in {b.key for b in BINDINGS}`. This is **unblocked by G2**, which turns `_dispatch_chord` into an enumerable dict — an `if/elif` cannot be introspected, so the help overlay can never ask it what works. Do it after G2, not before. (G0 already does the local version of this for chords: an honest `notify` when a chord is advertised but unimplemented.) · needs-human
@@ -418,8 +387,7 @@ than it appears to.
 - **(S21) Obsidian export, one note per repo, plus an awesome-list Markdown export per folder** (source: yanger-to-ganger consult, 2026-12-10): `:export` is advertised with no backend. One note per repo with frontmatter (full_name, url, language, topics, user_tags, folders, starred_at) and a `## Notes` section kept across re-exports, as yanger 4.5/4.17. · premise: `":export <format> [filename]"` in src/ganger/tui/keybindings.py, and no export code in src/ · filed: 2026-12-10 by add-to-roadmap · needs-human
 - **(S22) `yn` / `yp` copy owner/repo, URL or clone URL to the system clipboard** (source: yanger-to-ganger consult, 2026-12-10): Port yanger's core/system_clipboard.py. · premise: none — new scope · filed: 2026-12-10 by add-to-roadmap · needs-human
 - **(S23) Unreachable or misleading surface** (source: yanger-to-ganger consult, 2026-12-10): The `ctrl+shift+r` binding (terminals cannot send it), the `logout --revoke` flag (ignored) and the hardcoded `status` text in cli.py, and `v:visual gb:browser` in the status-bar hints (neither implemented). · premise: `Binding("ctrl+shift+r"` in src/ganger/tui/app.py · filed: 2026-12-10 by add-to-roadmap · needs-human
-- **(S24) `gn` creates no folder: the modal's message is dropped** (source: ganger self-audit, 2026-12-10): FolderCreationModal.create_folder posts FolderCreated on the modal and dismisses it on the next line; on Textual 0.47.1 GangerApp.on_folder_created never runs (pilot, three trials). Post on the app or return the values through dismiss(result), and add a pilot that types a name and asserts the folder exists. Do before G13 (Escape in the folder modal) and N3 (nested-folder write paths). · premise: `self.post_message(FolderCreated(name, description, auto_tags))` followed by `self.dismiss()` in src/ganger/tui/ui/modals/folder_creation_modal.py · filed: 2026-12-10 by add-to-roadmap · needs-human
-- **(S25) An end-to-end pilot over the real GangerApp** (source: ganger self-audit, 2026-12-10): No test runs GangerApp.on_mount with a real cache; tui/app.py is at 34% coverage and on_folder_created, on_ranger_command, on_search_query and action_delete_folder are untested. Add a fixture that seeds a temp cache, starts the real app with no token, and drives create, copy, paste, delete and search. · premise: `grep -rn "on_folder_created\|on_ranger_command\|on_search_query" tests/` matches nothing · filed: 2026-12-10 by add-to-roadmap · needs-human
+- **(S25) An end-to-end pilot over the real GangerApp** (source: ganger self-audit, 2026-12-10): No test runs GangerApp.on_mount with a real cache; tui/app.py is at 34% coverage and on_folder_created, on_ranger_command, on_search_query and action_delete_folder are untested. Add a fixture that seeds a temp cache, starts the real app with no token, and drives create, copy, paste, delete and search. Partly delivered 2026-12-12: `OfflineGangerApp` in tests/test_folder_creation_modal.py starts the real app on a temp cache with no token (stubs `_background_initialize`). · premise: `grep -rn "on_folder_created\|on_ranger_command\|on_search_query" tests/` matches nothing · filed: 2026-12-10 by add-to-roadmap · needs-human
 - **(S26) Nothing is selected at startup** (source: ganger self-audit, 2026-12-10): _select_folder assigns selected_index = 0, already 0, so no FolderSelected is posted and the repo column reads "Select a folder" until j then k; commit 1a93666 removed the explicit post. Load the selected folder explicitly after load_folders. · premise: `_select_folder` in src/ganger/tui/app.py posts no FolderSelected · filed: 2026-12-10 by add-to-roadmap · needs-human
 - **(S27) A network error deletes the saved token** (source: ganger self-audit, 2026-12-10): _verify_token returns False for every exception and authenticate then unlinks the token file, so starting offline or during a GitHub outage forces re-authentication. Treat only a 401 as invalid; keep the file and report "could not reach GitHub" otherwise. · premise: `except Exception:` returning False in `_verify_token`, and `self.token_file.unlink()` in src/ganger/core/auth.py · filed: 2026-12-10 by add-to-roadmap · needs-human
 - **(S28) MCP mutations: validate ids, make move atomic, flag errors** (source: ganger self-audit, 2026-12-10): move_repo_to_folder to an unknown folder removes the repo from the source and then fails; remove_repo_from_folder, get_folder_repos and get_folder_stats accept unknown ids; failures return as plain text with isError false. Check ids first, move in one transaction, raise so the SDK marks the result an error. Extends G14 (delete of an unknown folder reports success). · premise: `move_repo` in src/ganger/core/folder_manager.py calls remove_repo_from_folder then add_repo_to_folder; `text=f"Error: {str(e)}"` in src/ganger/mcp/tools.py · filed: 2026-12-10 by add-to-roadmap · reinforces: S8 · needs-human
@@ -445,6 +413,13 @@ None in the source.
 
 ## Changelog
 
+- **R1 — `gn` creates the folder.** Merged 2026-12-12 at `90b8950` (`c1da3be`, `b0b6742`; fan-out run `20261212-0147`). `FolderCreationModal` posts `FolderCreated` on the app (`self.app.post_message`) instead of on itself before dismissing, so `on_folder_created` runs; `app.py` untouched. Pilots in `tests/test_folder_creation_modal.py` over the real `GangerApp` cover name entry, the Create button and tags. Agent-reviewed only (planner, plan critic, 2 reviewers, fixer); no human code review.
+- **G13 — Escape closes the folder dialog.** Merged 2026-12-12 at `90b8950` (`c1da3be`), with R1. Escape binding plus `action_cancel`, which the Cancel button now shares; pilots press Escape from each field and the Cancel button. Agent-reviewed only.
+- S24 superseded by R1 (promoted 2026-12-12; R1 merged at `90b8950`).
+- **N1 — nested-folder schema and core.** Merged 2026-12-12 at `14fbf30` (`9497b8a`, `91ac9b1`; fan-out run `20261212-0147`). `SCHEMA_VERSION = 4`, nullable `virtual_folders.parent_id` + index, `_repair_folder_parents` on every initialize, cycle-safe `set_folder_parent`, `get_child_folder_ids` / `get_descendant_folder_ids`, pure `core/folder_tree.py`, `folder_manager.reparent_folder`, delete refuses folders with sub-folders (under `BEGIN IMMEDIATE`), MCP `list_folders` returns `parent_id` and `path` (a JSON list of names, since names contain `/`). Creating a folder with `parent_id` set is refused until N3. TUI still renders flat. Defaults awaiting a ruling: the `path` shape and the create-with-parent refusal. Agent-reviewed only.
+- **G14 — deleting an unknown folder id raises.** Merged 2026-12-12 at `14fbf30` (`c2ea9db`, `ddbe871`), with N1. `delete_virtual_folder` raises `CacheError` for an unknown id (checked in the guard and by `rowcount` after the DELETE); a row-less `all-stars` is refused as a system folder; MCP returns the error text (still with `isError` false, S28). Open: `CacheError` vs the existing, unused `FolderNotFoundError`. Agent-reviewed only.
+- **G12 — README fetch errors show as errors.** Merged 2026-12-12 at `1e4037f` (`b85806b`, `d5e9d69`; fan-out run `20261212-0147`). `get_readme` re-raises every non-404 `GithubException`; a rate-limited fetch raises `RateLimitExceededError`, as the other client methods do. Closes G3's unmet clause, with one caveat: PyGithub's default `GithubRetry` can hold a rate-limited fetch until the reset (up to an hour) before the error surfaces; the fix is in `core/auth.py` and is not filed yet. Side effect: MCP `get_repo_details` now fails the call on a non-404 README error instead of returning `readme: null`. Agent-reviewed only.
+- **G15 — `_consume_key` docstring corrected.** Merged 2026-12-12 at `95bf614` (`5a08338`), with G1's partial progress. Agent-reviewed only.
 - **G3 — README preview in the third Miller column, done except one clause.** Merged 2026-11-19 at `6e4d18e` (`6f509de`, `7272392`; fan-out run `20261119-1900`). `PreviewPane` fetches the README in an exclusive worker: cache first (keyed by the GraphQL node id), `asyncio.to_thread(get_readme)` after a 0.2s debounce, loading / no-README / error states, a 30s sign-in wait that ends in an error, a rate-limit pre-check, and truncation at 10,000 characters; `app.py` unchanged. **Unmet clause:** "a fetch error must show as an error state, never as an empty README" fails for rate-limit and 5xx errors, which `get_readme` swallows. Carried by G12. Reviewed by agents only (planner, plan critic, 2 reviewers, fixer); no human code review.
 - **G10 — MCP cache-coverage signaling.** Merged 2026-11-19 at `7a68821` (`04c0c9a`, `c35cbad`). Five MCP read tools return a `cache` block (`source`, `synced_at`, `age_seconds`, `stale`, `complete`, counts) built from existing sync-state metadata; a live GitHub result is never stale, and an incomplete sync counts as stale. Agent-reviewed only.
 - **1.2 — GD, the delete-non-empty-folder guard moved into the cache layer.** Merged 2026-11-19 at `7a68821` (`04c0c9a`, `c35cbad`). `cache.delete_virtual_folder` raises `CacheError` for a folder that holds repos (view members plus hidden manual links) or is the `system` folder `all-stars`, so the TUI and MCP agree; the guard block is where N1 adds its sub-folder check. Shipped ahead of N1, not together with it. Open design point: a rule folder matching any repo cannot be deleted from either caller. Agent-reviewed only.
