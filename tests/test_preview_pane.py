@@ -1,21 +1,26 @@
 """Pilot tests for the README preview in PreviewPane (roadmap item G3).
 
 Every test drives the real widget through Textual's run_test() pilot. The
-GitHub client is a synchronous stub, matching GitHubAPIClient.get_readme,
-which PreviewPane calls through asyncio.to_thread.
+GitHub client is mostly a synchronous stub, matching GitHubAPIClient.get_readme,
+which PreviewPane calls through asyncio.to_thread; the G12 test uses the real
+GitHubAPIClient over a mocked PyGithub repo.
 """
 
 import asyncio
 import threading
 from datetime import datetime, timedelta
+from unittest.mock import Mock, patch
 
 import pytest
 from ganger.config.settings import Settings
+from ganger.core.auth import GitHubAuth
 from ganger.core.exceptions import GangerError
+from ganger.core.github_client import GitHubAPIClient
 from ganger.core.models import RepoMetadata, StarredRepo
 from ganger.tui.app import GangerApp
 from ganger.tui.ui.miller_view import MillerView, PreviewPane
 from ganger.utils.rate_limiter import RateLimiter
+from github import GithubException, RateLimitExceededException
 from textual.app import App, ComposeResult
 from textual.widgets import Markdown, Static
 from textual.widgets._markdown import MarkdownBlock
@@ -131,6 +136,43 @@ async def test_fetch_error_shows_error_state_not_empty_readme():
         assert not pane.query(".readme-loading")
 
 
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (
+            RateLimitExceededException(
+                403, {"message": "API rate limit exceeded for user"}, {}
+            ),
+            "rate limit",
+        ),
+        (GithubException(502, {"message": "Bad Gateway"}), "Bad Gateway"),
+    ],
+    ids=["403-rate-limit", "502"],
+)
+@pytest.mark.asyncio
+async def test_real_client_readme_fetch_error_shows_error_state(temp_cache, error, expected):
+    """G12: a non-404 error on repo.get_readme() reaches .readme-error through
+    the real GitHubAPIClient, and nothing is cached."""
+    with patch("ganger.core.github_client.GhApi"):
+        auth = Mock(spec=GitHubAuth)
+        auth.get_token.return_value = "t"
+        repo_mock = Mock()
+        repo_mock.get_readme.side_effect = error
+        auth.get_github_client.return_value.get_repo.return_value = repo_mock
+        client = GitHubAPIClient(auth)
+
+        app = PreviewHostApp(api_client=client, cache=temp_cache)
+        async with app.run_test() as pilot:
+            pane = app.query_one(PreviewPane)
+            await pane.show_repo(make_repo())
+            await wait_for(pilot, lambda: pane.query(".readme-error"))
+            assert expected in slot_text(pane, ".readme-error")
+            assert not pane.query(".readme-empty")
+            assert not pane.query(Markdown)
+            assert not pane.query(".readme-loading")
+        assert await temp_cache.get_repo_metadata("R_node1") is None
+
+
 @pytest.mark.asyncio
 async def test_cache_read_failure_shows_error_state():
     class BrokenCache:
@@ -157,8 +199,8 @@ async def test_missing_readme_shows_empty_state_and_is_not_cached(temp_cache):
         assert "No README" in slot_text(pane, ".readme-empty")
         assert await temp_cache.get_repo_metadata("R_node1") is None
 
-        # A "no README" result may be a swallowed transient error, so the
-        # next visit asks GitHub again instead of trusting a cached None.
+        # A README added to the repo later must still show up, so the next
+        # visit asks GitHub again instead of trusting a cached None.
         await pane.show_repo(make_repo())
         await wait_for(pilot, lambda: len(client.calls) == 2)
 

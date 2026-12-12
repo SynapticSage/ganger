@@ -366,10 +366,12 @@ class GitHubAPIClient:
             full_name: Repository full name (e.g., "octocat/Hello-World")
 
         Returns:
-            RepoMetadata object with README content, or None if no README
+            RepoMetadata object; readme_content is None only when the
+            repository has no README (404)
 
         Raises:
             RepoNotFoundError: If repository not found
+            GangerError: For any other GitHub error on the repo or its README
         """
         self.rate_limiter.wait_if_needed()
 
@@ -390,9 +392,10 @@ class GitHubAPIClient:
                     readme_format = "rst"
                 elif readme.name.lower().endswith(".txt"):
                     readme_format = "txt"
-            except GithubException:
-                # No README found
-                pass
+            except GithubException as e:
+                if e.status != 404:
+                    raise
+                # 404: the repository has no README
 
             metadata = RepoMetadata(
                 repo_id=str(repo.id),
