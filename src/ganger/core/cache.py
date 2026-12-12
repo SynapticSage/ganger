@@ -1115,6 +1115,9 @@ class PersistentCache:
         # membership through the cascade below, or "delete" an unknown id.
         repo_ids = {r.id for r in await self.get_folder_repos(folder_id)}
         async with self._connect() as db:
+            # Hold the write lock from the guards through the DELETE so another
+            # process (TUI vs MCP) cannot add a sub-folder or link in between.
+            await db.execute("BEGIN IMMEDIATE")
             cursor = await db.execute(
                 "SELECT kind FROM virtual_folders WHERE id = ?", (folder_id,)
             )
@@ -1139,16 +1142,15 @@ class PersistentCache:
                 (folder_id,),
             )
             repo_ids.update(r[0] for r in await cursor.fetchall())
-        if repo_ids:
-            raise CacheError(
-                f"Cannot delete folder {folder_id!r}: it contains {len(repo_ids)} repo(s)"
-            )
+            if repo_ids:
+                raise CacheError(
+                    f"Cannot delete folder {folder_id!r}: it contains {len(repo_ids)} repo(s)"
+                )
 
-        async with self._connect() as db:
             cursor = await db.execute(
                 "DELETE FROM virtual_folders WHERE id = ?", (folder_id,)
             )
-            # Another process (TUI vs MCP) may have deleted it since the guard.
+            # G14's check that the DELETE hit a row; the lock above now keeps it.
             if cursor.rowcount == 0:
                 raise CacheError(f"Folder {folder_id!r} not found")
             # folder_repos entries are deleted automatically via CASCADE
@@ -1213,19 +1215,20 @@ class PersistentCache:
                         f"Moving {folder_id!r} under {parent_id!r} would create a cycle"
                     )
 
-            cursor = await db.execute(
+            # The lock keeps the row found above, so the UPDATE always hits it.
+            await db.execute(
                 "UPDATE virtual_folders SET parent_id = ?, updated_at = ? WHERE id = ?",
                 (parent_id, datetime.now().isoformat(), folder_id),
             )
-            if cursor.rowcount == 0:
-                raise CacheError(f"Folder {folder_id!r} not found")
             await db.commit()
 
-    async def get_child_folder_ids(self, folder_id: str) -> List[str]:
-        """Ids of the direct sub-folders of ``folder_id``, oldest first."""
+    async def get_child_folder_ids(self, folder_id: Optional[str]) -> List[str]:
+        """Ids of the direct sub-folders of ``folder_id`` (None = top level), oldest first."""
         async with self._connect() as db:
+            # IS, not =, so None matches the NULL parent of top-level folders.
             cursor = await db.execute(
-                "SELECT id FROM virtual_folders WHERE parent_id = ? ORDER BY created_at ASC",
+                "SELECT id FROM virtual_folders WHERE parent_id IS ?"
+                " ORDER BY created_at ASC, id ASC",
                 (folder_id,),
             )
             return [row[0] for row in await cursor.fetchall()]

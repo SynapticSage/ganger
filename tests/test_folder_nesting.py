@@ -208,6 +208,23 @@ async def test_refuses_all_stars_as_parent(cache, with_row) -> None:
     assert await _state(cache) == before
 
 
+@pytest.mark.asyncio
+async def test_refuses_moving_or_parenting_under_any_system_row(cache) -> None:
+    """kind='system' is refused by row, not only by the all-stars id."""
+    await _folder(cache, "a", day=1)
+    await cache.create_virtual_folder(
+        VirtualFolder(id="sys", name="System", kind="system"), _internal=True
+    )
+    before = await _state(cache)
+
+    with pytest.raises(CacheError, match="cannot reparent system folder 'sys'"):
+        await cache.set_folder_parent("sys", "a")
+    with pytest.raises(CacheError, match="system folder cannot take children: 'sys'"):
+        await cache.set_folder_parent("a", "sys")
+
+    assert await _state(cache) == before
+
+
 # ==================== Tree queries ====================
 
 
@@ -224,6 +241,27 @@ async def test_get_child_folder_ids_direct_children_in_created_order(cache) -> N
 
     assert await cache.get_child_folder_ids("root") == ["early", "late"]
     assert await cache.get_child_folder_ids("sibling") == []
+
+
+@pytest.mark.asyncio
+async def test_get_child_folder_ids_ties_break_by_id(cache) -> None:
+    await _folder(cache, "root", day=1)
+    await _folder(cache, "b", day=2)
+    await _folder(cache, "a", day=2)
+    await cache.set_folder_parent("b", "root")
+    await cache.set_folder_parent("a", "root")
+
+    assert await cache.get_child_folder_ids("root") == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_get_child_folder_ids_none_lists_top_level(cache) -> None:
+    await _folder(cache, "top2", day=2)
+    await _folder(cache, "top1", day=1)
+    await _folder(cache, "kid", day=3)
+    await cache.set_folder_parent("kid", "top1")
+
+    assert await cache.get_child_folder_ids(None) == ["top1", "top2"]
 
 
 @pytest.mark.asyncio
@@ -256,6 +294,57 @@ async def test_delete_refuses_folder_with_sub_folders(cache) -> None:
 
     await cache.delete_virtual_folder("child")
     await cache.delete_virtual_folder("parent")
+    assert await cache.get_virtual_folders() == []
+
+
+@pytest.mark.asyncio
+async def test_delete_locks_out_a_child_added_after_the_guard(cache, monkeypatch) -> None:
+    """Another process cannot add a sub-folder between the guard and the DELETE.
+
+    The racer inserts a child just before the cache's DELETE runs. Without the
+    write lock it lands, and the DELETE fails on the parent_id foreign key with
+    a raw IntegrityError instead of a CacheError.
+    """
+    import sqlite3
+    from contextlib import asynccontextmanager
+
+    await _folder(cache, "parent", day=1)
+    real_connect = cache._connect
+    racer: list[str] = []
+
+    class RacingConnection:
+        def __init__(self, db):
+            self._db = db
+
+        def __getattr__(self, name):
+            return getattr(self._db, name)
+
+        async def execute(self, sql, *args):
+            if sql.startswith("DELETE FROM virtual_folders"):
+                other = sqlite3.connect(cache.db_path, timeout=0)
+                try:
+                    other.execute(
+                        "INSERT INTO virtual_folders (id, name, created_at, parent_id)"
+                        " VALUES ('late', 'Late', '2026-01-02', 'parent')"
+                    )
+                    other.commit()
+                    racer.append("inserted")
+                except sqlite3.OperationalError as e:
+                    racer.append(str(e))
+                finally:
+                    other.close()
+            return await self._db.execute(sql, *args)
+
+    @asynccontextmanager
+    async def racing_connect(**kwargs):
+        async with real_connect(**kwargs) as db:
+            yield RacingConnection(db)
+
+    monkeypatch.setattr(cache, "_connect", racing_connect)
+    await cache.delete_virtual_folder("parent")
+
+    assert racer == ["database is locked"]
+    monkeypatch.undo()
     assert await cache.get_virtual_folders() == []
 
 

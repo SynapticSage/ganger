@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 from mcp.server import Server
 from mcp.types import Tool, TextContent
 
-from ganger.core.exceptions import GangerError
+from ganger.core.exceptions import CacheError, GangerError
 from ganger.core.folder_tree import ancestors_of
 
 
@@ -414,6 +414,18 @@ async def _handle_tool_call(
     # Folder tools
     elif name == "list_folders":
         folders = await folder_mgr.get_all_folders()
+        try:
+            # A list, not a "/"-joined string: names may contain "/".
+            paths = {
+                f.id: [a.name for a in ancestors_of(folders, f.id)] + [f.name]
+                for f in folders
+            }
+        except (KeyError, ValueError) as e:
+            # Startup repair fixes parents; this is a hand edit made since then.
+            raise CacheError(
+                f"Malformed folder tree (dangling parent or cycle): {e}. "
+                "Restart the server to run the folder repair pass."
+            ) from e
         return {
             "count": len(folders),
             "folders": [
@@ -423,8 +435,7 @@ async def _handle_tool_call(
                     "auto_tags": f.auto_tags,
                     "repo_count": f.repo_count,
                     "parent_id": f.parent_id,
-                    # A list, not a "/"-joined string: names may contain "/".
-                    "path": [a.name for a in ancestors_of(folders, f.id)] + [f.name],
+                    "path": paths[f.id],
                 }
                 for f in folders
             ],

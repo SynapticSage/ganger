@@ -512,3 +512,22 @@ class TestListFoldersNesting:
             (mid.id, root.id, ["Lang", "AI/ML"]),
             (leaf.id, mid.id, ["Lang", "AI/ML", "Torch"]),
         ]
+
+    @pytest.mark.asyncio
+    async def test_malformed_tree_raises_a_cache_error_naming_it(self, real_cache):
+        """A dangling parent left after startup repair fails with a named error."""
+        import aiosqlite
+        from ganger.core.exceptions import CacheError
+
+        gs = _real_ganger_server(real_cache)
+        folder = await gs.folder_manager.create_folder(name="Orphan")
+        # A hand edit with foreign keys off (aiosqlite's default).
+        async with aiosqlite.connect(real_cache.db_path) as db:
+            await db.execute(
+                "UPDATE virtual_folders SET parent_id = 'ghost' WHERE id = ?",
+                (folder.id,),
+            )
+            await db.commit()
+
+        with pytest.raises(CacheError, match="Malformed folder tree.*'ghost'"):
+            await _handle_tool_call("list_folders", {}, gs)
