@@ -143,9 +143,12 @@ async def test_fetch_error_shows_error_state_not_empty_readme():
             RateLimitExceededException(
                 403, {"message": "API rate limit exceeded for user"}, {}
             ),
-            "rate limit",
+            ("Could not load README: ", "rate limit"),
         ),
-        (GithubException(502, {"message": "Bad Gateway"}), "Bad Gateway"),
+        (
+            GithubException(502, {"message": "Bad Gateway"}),
+            ("Could not load README: Error fetching README", "Bad Gateway"),
+        ),
     ],
     ids=["403-rate-limit", "502"],
 )
@@ -166,7 +169,12 @@ async def test_real_client_readme_fetch_error_shows_error_state(temp_cache, erro
             pane = app.query_one(PreviewPane)
             await pane.show_repo(make_repo())
             await wait_for(pilot, lambda: pane.query(".readme-error"))
-            assert expected in slot_text(pane, ".readme-error")
+            prefix, detail = expected
+            # The prefix proves the error came from get_readme raising, not from
+            # PreviewPane's own rate-limit pre-check ("README unavailable: ...").
+            text = slot_text(pane, ".readme-error")
+            assert text.startswith(prefix)
+            assert detail in text
             assert not pane.query(".readme-empty")
             assert not pane.query(Markdown)
             assert not pane.query(".readme-loading")

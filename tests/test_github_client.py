@@ -198,10 +198,9 @@ class TestGitHubAPIClient:
         mock_auth.get_github_client.return_value.get_repo.return_value = mock_repo
 
         client = GitHubAPIClient(mock_auth)
-        with pytest.raises(GangerError, match="rate limit") as excinfo:
+        # Same typed error list_starred and search_repos raise for a rate-limit 403.
+        with pytest.raises(RateLimitExceededError, match="rate limit"):
             client.get_readme("octocat/Hello-World")
-        # RepoNotFoundError subclasses GangerError; a 403 must not map to it.
-        assert not isinstance(excinfo.value, RepoNotFoundError)
 
     @patch("ganger.core.github_client.GhApi")
     def test_get_readme_server_error_raises(self, mock_ghapi, mock_auth, mock_repo):

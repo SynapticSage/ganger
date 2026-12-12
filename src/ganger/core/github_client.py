@@ -415,6 +415,8 @@ class GitHubAPIClient:
         except GithubException as e:
             if e.status == 404:
                 raise RepoNotFoundError(f"Repository not found: {full_name}")
+            if e.status == 403 and "rate limit" in str(e).lower():
+                raise RateLimitExceededError(str(e))
             raise GangerError(f"Error fetching README: {e}")
 
     def search_repos(self, query: str, max_results: int = 100) -> List[StarredRepo]:
