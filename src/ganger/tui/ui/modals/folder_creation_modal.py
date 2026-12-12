@@ -8,6 +8,7 @@ Adapted from yanger/ui/playlist_creation_modal.py
 
 from typing import List
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Container, Vertical, Horizontal
 from textual.widgets import Static, Input, Button
 from textual.screen import ModalScreen
@@ -34,6 +35,8 @@ class FolderCreated(Message):
 
 class FolderCreationModal(ModalScreen):
     """Modal dialog for creating a new virtual folder."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
 
     DEFAULT_CSS = """
     FolderCreationModal {
@@ -131,7 +134,11 @@ class FolderCreationModal(ModalScreen):
         if event.button.id == "create":
             self.create_folder()
         else:
-            self.dismiss()
+            self.action_cancel()
+
+    def action_cancel(self) -> None:
+        """Close the modal without creating a folder (Escape or the Cancel button)."""
+        self.dismiss()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Handle Enter key in input fields."""
@@ -166,6 +173,8 @@ class FolderCreationModal(ModalScreen):
             # Split by comma and clean up
             auto_tags = [tag.strip().lower() for tag in tags_str.split(",") if tag.strip()]
 
-        # Post message and dismiss
-        self.post_message(FolderCreated(name, description, auto_tags))
+        # Post on the app, not on this screen: dismiss() pops the screen on the
+        # next line, and a message queued on it is lost with it. The app's
+        # on_folder_created writes the folder and reloads the folder column.
+        self.app.post_message(FolderCreated(name, description, auto_tags))
         self.dismiss()
