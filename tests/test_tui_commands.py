@@ -166,6 +166,7 @@ class TestRate:
             await run_command(pilot, ":rate")
             message, severity = await wait_for_note(pilot, app, "Offline")
             assert severity == "warning"
+            assert "restart ganger" in message  # the running app never re-authenticates
             assert note_containing(app, "Error") is None
 
     async def test_error_dict_is_shown_honestly_and_off_the_event_loop(self, tmp_path):
@@ -238,6 +239,15 @@ class TestStats:
             assert "★5550" in message
             assert "top language Python" in message
 
+    async def test_empty_folder_has_no_top_language(self, tmp_path):
+        app = PaletteApp(tmp_path)
+        async with app.run_test() as pilot:
+            app.current_folder = await app.folder_manager.create_folder("Empty")
+            await run_command(pilot, ":stats")
+            message, _ = await wait_for_note(pilot, app, "Empty: 0 repos")
+            assert "top language n/a" in message
+            assert "None" not in message
+
 
 @pytest.mark.asyncio
 class TestAuto:
@@ -283,6 +293,7 @@ class TestAuto:
 
     @pytest.mark.xfail(
         strict=True,
+        raises=AssertionError,
         reason="S4: cache.add_repo_to_folder uses INSERT OR REPLACE, so auto-categorize "
         "downgrades a hybrid folder's manual link and its pinned order is lost",
     )
@@ -294,7 +305,8 @@ class TestAuto:
             )
             await app.folder_manager.add_repo_to_folder("3", hybrid.id)  # manual pin
             before = [r.id for r in await app.folder_manager.get_folder_repos(hybrid.id)]
-            assert before == ["3", "1", "2"]
+            if before != ["3", "1", "2"]:  # a setup break must fail, not count as S4
+                pytest.fail(f"precondition: manual pin first, got {before}")
 
             await run_command(pilot, ":auto")
             await wait_for_note(pilot, app, "Auto-categorized")
@@ -358,10 +370,12 @@ class TestRefresh:
             await wait_for_note(pilot, app, "Refreshed")
             assert app.refresh_folder_calls == 1
 
-    async def test_refresh_all_action_offline_is_not_silent(self, tmp_path):
+    async def test_ctrl_shift_r_offline_is_not_silent(self, tmp_path):
+        # Textual 0.47.1's pilot delivers ctrl+shift+r as its own key. Many terminals
+        # send it as the same byte as ctrl+r, so real users may get ctrl+r instead.
         app = PaletteApp(tmp_path)
         async with app.run_test() as pilot:
-            app.action_refresh_all()  # ctrl+shift+r's action; posts RefreshRequested
+            await pilot.press("ctrl+shift+r")
             _, severity = await wait_for_note(pilot, app, "Offline")
             assert severity == "warning"
             assert app.initialize_data_calls == []
@@ -376,6 +390,14 @@ class TestRefresh:
 
 @pytest.mark.asyncio
 class TestHelpOverlay:
+    async def test_colon_help_toggles_the_overlay(self, tmp_path):
+        app = PaletteApp(tmp_path)
+        async with app.run_test() as pilot:
+            await run_command(pilot, ":help")
+            await wait_for(pilot, lambda: app.show_help)
+            assert app.help_overlay.display
+            assert note_containing(app, "not yet implemented") is None
+
     async def test_marks_unwired_commands(self, tmp_path):
         app = PaletteApp(tmp_path)
         async with app.run_test() as pilot:
@@ -391,6 +413,39 @@ class TestHelpOverlay:
                 assert "not yet implemented" in line_for(name), name
             for name in HANDLERS:
                 assert "not yet implemented" not in line_for(name), name
+
+
+class StartupApp(GangerApp):
+    """The REAL on_mount (cache, folders, first selection); only auth is stubbed offline."""
+
+    CSS_PATH = None
+
+    def __init__(self, tmp_path):
+        super().__init__(config_dir=tmp_path)
+        self.notes = []
+
+    def notify(self, message, **kw):
+        self.notes.append((str(message), kw.get("severity")))
+
+    async def setup_authentication(self) -> None:
+        self.api_client = None
+
+
+@pytest.mark.asyncio
+class TestStartupSelection:
+    async def test_ctrl_r_refreshes_the_highlighted_folder_at_startup(self, tmp_path):
+        # current_folder is NOT assigned by hand: the startup selection must set it.
+        app = StartupApp(tmp_path)
+        async with app.run_test() as pilot:
+            await wait_for(pilot, lambda: app.folders_loaded)
+            highlighted = app.folders[app.miller_view.folder_column.selected_index]
+            assert app.current_folder is not None
+            assert app.current_folder.id == highlighted.id
+
+            app.miller_view.folder_column.focus()
+            await pilot.press("ctrl+r")
+            await wait_for_note(pilot, app, "Refreshed")
+            assert note_containing(app, "No folder selected") is None
 
 
 class TestInvariants:

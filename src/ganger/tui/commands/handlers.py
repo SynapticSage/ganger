@@ -17,7 +17,8 @@ if TYPE_CHECKING:
     from ..app import GangerApp
 
 
-OFFLINE = "Offline: run 'ganger auth' or set GITHUB_TOKEN to sync"
+# Auth runs once at startup, so new credentials take effect only after a restart.
+OFFLINE = "Offline: run 'ganger auth' or set GITHUB_TOKEN, then restart ganger to sync"
 
 
 async def cmd_quit(app: "GangerApp", args: list[str]) -> None:
@@ -82,7 +83,7 @@ async def cmd_stats(app: "GangerApp", args: list[str]) -> None:
         s = await app.folder_manager.get_folder_stats(app.current_folder.id)
         lines.append(
             f"{app.current_folder.name}: {s['repo_count']} repos, ★{s['total_stars']}, "
-            f"avg ★{s['avg_stars']}, top language {s['top_language']}"
+            f"avg ★{s['avg_stars']}, top language {s['top_language'] or 'n/a'}"
         )
     app.notify("\n".join(lines), timeout=6)
 

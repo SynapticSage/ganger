@@ -245,6 +245,10 @@ class GangerApp(App):
                     selected_index = i
                     break
 
+        # Set current_folder here: when the index is unchanged (0 at startup) the
+        # reactive does not fire, no FolderSelected is posted, and ctrl+r/:refresh
+        # would see no folder while one is highlighted.
+        self.current_folder = self.folders[selected_index]
         self.miller_view.folder_column.selected_index = selected_index
 
     async def on_mount(self) -> None:
