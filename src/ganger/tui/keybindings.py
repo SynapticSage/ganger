@@ -7,7 +7,7 @@ Adapted from yanger/keybindings.py
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set, Callable
+from typing import Dict, List, Optional, Sequence, Set
 from enum import Enum
 
 
@@ -39,7 +39,6 @@ class Command:
     description: str  # Human-readable description
     syntax: str  # Command syntax (e.g., ":sort [field] [order]")
     examples: List[str]  # Usage examples
-    handler: Optional[Callable] = None  # Function to handle the command
 
 
 class KeybindingRegistry:
@@ -48,6 +47,7 @@ class KeybindingRegistry:
     def __init__(self):
         self.keybindings: Dict[str, Keybinding] = {}
         self.commands: Dict[str, Command] = {}
+        self._aliases: Dict[str, str] = {}  # alias -> command name
         self._initialize_default_bindings()
         self._initialize_default_commands()
 
@@ -221,10 +221,10 @@ class KeybindingRegistry:
         self.register_command(
             "cache",
             "Manage cache",
-            ":cache <status|clear>",
+            ":cache [status]",
             [
-                ":cache status",
-                ":cache clear"
+                ":cache",
+                ":cache status"
             ]
         )
 
@@ -238,12 +238,8 @@ class KeybindingRegistry:
         self.register_command(
             "help",
             "Show help for commands",
-            ":help [command]",
-            [
-                ":help",
-                ":help sort",
-                ":help filter"
-            ]
+            ":help",
+            [":help"]
         )
 
         self.register_command(
@@ -264,7 +260,8 @@ class KeybindingRegistry:
             "quit",
             "Quit application",
             ":quit",
-            [":quit", ":q"]
+            [":quit", ":q"],
+            aliases=["q"],
         )
 
     def register(self, key: str, description: str,
@@ -282,15 +279,16 @@ class KeybindingRegistry:
 
     def register_command(self, name: str, description: str,
                         syntax: str, examples: List[str],
-                        handler: Optional[Callable] = None) -> None:
-        """Register a command."""
+                        aliases: Sequence[str] = ()) -> None:
+        """Register a command, plus any short aliases that resolve to it."""
         self.commands[name] = Command(
             name=name,
             description=description,
             syntax=syntax,
             examples=examples,
-            handler=handler
         )
+        for alias in aliases:
+            self._aliases[alias] = name
 
     def get_bindings_by_category(self) -> Dict[str, List[Keybinding]]:
         """Get keybindings organized by category."""
@@ -314,8 +312,8 @@ class KeybindingRegistry:
         return result
 
     def get_command(self, name: str) -> Optional[Command]:
-        """Get a command by name."""
-        return self.commands.get(name)
+        """Get a command by name or alias."""
+        return self.commands.get(self._aliases.get(name, name))
 
     def get_all_commands(self) -> List[Command]:
         """Get all registered commands."""
