@@ -224,6 +224,8 @@ class VirtualFolder:
     #   "hybrid"  — auto-tag rule plus manual additions
     #   "system"  — synthetic (e.g. all-stars); not user-creatable
     kind: str = "curated"
+    # Containing folder (added in v4 schema); None means top level.
+    parent_id: Optional[str] = None
 
     # Computed fields (not stored)
     repo_count: int = 0
@@ -272,6 +274,7 @@ class VirtualFolder:
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "kind": self.kind,
+            "parent_id": self.parent_id,
         }
 
     def matches_repo(self, repo: StarredRepo) -> bool:

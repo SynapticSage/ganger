@@ -13,6 +13,7 @@ from mcp.server import Server
 from mcp.types import Tool, TextContent
 
 from ganger.core.exceptions import GangerError
+from ganger.core.folder_tree import ancestors_of
 
 
 async def _cache_info(cache: Any, source: str) -> Dict[str, Any]:
@@ -137,7 +138,11 @@ def register_tools(server: Server, ganger_server: Any) -> None:
             # ==================== Folder Tools ====================
             Tool(
                 name="list_folders",
-                description="Get all virtual folders for organizing starred repos.",
+                description=(
+                    "Get all virtual folders for organizing starred repos. Each folder has "
+                    "parent_id (null = top level) and path, the list of folder names from "
+                    "the top level down to the folder itself."
+                ),
                 inputSchema={"type": "object", "properties": {}},
             ),
             Tool(
@@ -165,7 +170,7 @@ def register_tools(server: Server, ganger_server: Any) -> None:
             ),
             Tool(
                 name="delete_virtual_folder",
-                description="Delete a virtual folder (repos are not deleted). A folder that still holds repos is refused.",
+                description="Delete a virtual folder (repos are not deleted). A folder that still holds repos or has sub-folders is refused.",
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -417,6 +422,9 @@ async def _handle_tool_call(
                     "name": f.name,
                     "auto_tags": f.auto_tags,
                     "repo_count": f.repo_count,
+                    "parent_id": f.parent_id,
+                    # A list, not a "/"-joined string: names may contain "/".
+                    "path": [a.name for a in ancestors_of(folders, f.id)] + [f.name],
                 }
                 for f in folders
             ],

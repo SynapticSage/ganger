@@ -36,7 +36,7 @@ class PersistentCache:
     # Bumping this triggers a v(N-1)->vN migration step on existing DBs the
     # next time initialize() runs. New steps must be idempotent and added to
     # the dispatcher in initialize().
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
     # Allowed VirtualFolder.kind values. "system" is internal-only; cache
     # validation rejects external attempts to create system folders.
@@ -230,6 +230,22 @@ class PersistentCache:
         logger.info("Migrated cache schema from v2 to v3")
 
     @staticmethod
+    async def _migrate_v3_to_v4(db: aiosqlite.Connection) -> None:
+        """Add the nullable virtual_folders.parent_id column (nested folders).
+
+        Existing folders keep parent_id NULL, i.e. top level, so a flat layout
+        reads exactly as before. Idempotent.
+        """
+        await PersistentCache._safe_add_column(
+            db, "virtual_folders", "parent_id", "TEXT REFERENCES virtual_folders(id)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_virtual_folders_parent "
+            "ON virtual_folders(parent_id)"
+        )
+        logger.info("Migrated cache schema from v3 to v4")
+
+    @staticmethod
     async def _repair_folder_kinds(db: aiosqlite.Connection) -> None:
         """Idempotent kind repair — runs on every initialize().
 
@@ -269,6 +285,68 @@ class PersistentCache:
                AND auto_tags <> ''
                AND kind = 'curated'
         """)
+
+    @staticmethod
+    async def _repair_folder_parents(db: aiosqlite.Connection) -> None:
+        """Idempotent parent_id repair — runs on every initialize().
+
+        set_folder_parent refuses every state fixed here, so these rows come
+        only from hand edits or another writer. Each class of fix is logged
+        as a WARNING. Must run after _repair_folder_kinds (all-stars is then
+        already kind='system').
+        """
+        fixes = (
+            ("dangling parent", """
+                UPDATE virtual_folders SET parent_id = NULL
+                 WHERE parent_id IS NOT NULL
+                   AND parent_id NOT IN (SELECT id FROM virtual_folders)
+            """),
+            ("system folder with a parent", """
+                UPDATE virtual_folders SET parent_id = NULL
+                 WHERE parent_id IS NOT NULL
+                   AND (kind = 'system' OR id = 'all-stars')
+            """),
+            ("child of a system folder", """
+                UPDATE virtual_folders SET parent_id = NULL
+                 WHERE parent_id = 'all-stars'
+                    OR parent_id IN (SELECT id FROM virtual_folders WHERE kind = 'system')
+            """),
+        )
+        for label, sql in fixes:
+            cursor = await db.execute(sql)
+            if cursor.rowcount > 0:
+                logger.warning(
+                    "Repaired %d folder(s) with a %s: moved to top level",
+                    cursor.rowcount, label,
+                )
+
+        # Cycles: every member of a cycle reaches itself. Cut the lowest id
+        # (deterministic) and re-check until none remain.
+        while True:
+            cursor = await db.execute("""
+                WITH RECURSIVE walk(start, cur) AS (
+                    SELECT id, parent_id FROM virtual_folders WHERE parent_id IS NOT NULL
+                    UNION
+                    SELECT w.start, vf.parent_id
+                      FROM walk w JOIN virtual_folders vf ON vf.id = w.cur
+                     WHERE vf.parent_id IS NOT NULL
+                )
+                SELECT DISTINCT start FROM walk WHERE cur = start ORDER BY start
+            """)
+            members = await cursor.fetchall()
+            if not members:
+                break
+            cut = members[0][0]
+            cursor = await db.execute(
+                "SELECT parent_id FROM virtual_folders WHERE id = ?", (cut,)
+            )
+            (old_parent,) = await cursor.fetchone()
+            await db.execute(
+                "UPDATE virtual_folders SET parent_id = NULL WHERE id = ?", (cut,)
+            )
+            logger.warning(
+                "Cut folder parent cycle at %r (parent was %r)", cut, old_parent
+            )
 
     @staticmethod
     async def _cleanup_orphaned_folder_links(db: aiosqlite.Connection) -> None:
@@ -341,6 +419,8 @@ class PersistentCache:
             # Table: virtual_folders
             # NOTE: kind (added in v3) discriminates organization mode.
             # Allowed values defined by ALLOWED_FOLDER_KINDS.
+            # NOTE: parent_id (added in v4) is the containing folder; NULL is
+            # top level. Container semantics: it never changes a folder's repos.
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS virtual_folders (
                     id TEXT PRIMARY KEY,
@@ -349,7 +429,8 @@ class PersistentCache:
                     description TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT,
-                    kind TEXT NOT NULL DEFAULT 'curated'
+                    kind TEXT NOT NULL DEFAULT 'curated',
+                    parent_id TEXT REFERENCES virtual_folders(id)
                 )
             """)
 
@@ -423,6 +504,8 @@ class PersistentCache:
                     await self._migrate_v1_to_v2(db)
                 elif current_version == 2:
                     await self._migrate_v2_to_v3(db)
+                elif current_version == 3:
+                    await self._migrate_v3_to_v4(db)
                 else:
                     logger.warning(
                         "No migration handler for schema_version=%d; aborting",
@@ -444,9 +527,16 @@ class PersistentCache:
             await db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_user_tags_tag ON user_tags(tag)"
             )
+            # v4 index — parent_id exists via base CREATE or _migrate_v3_to_v4.
+            await db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_virtual_folders_parent "
+                "ON virtual_folders(parent_id)"
+            )
 
             # Idempotent kind repair — runs every startup. See docstring.
             await self._repair_folder_kinds(db)
+            # Parent repair needs kinds settled first. See docstring.
+            await self._repair_folder_parents(db)
 
             await self._cleanup_orphaned_folder_links(db)
 
@@ -958,8 +1048,15 @@ class PersistentCache:
 
         Raises:
             CacheError: If folder with same name exists, kind is not allowed,
-                or kind="system" is requested by an external caller.
+                kind="system" is requested by an external caller, or
+                folder.parent_id is set (use set_folder_parent after creating).
         """
+        # The INSERT below does not write parent_id; refuse rather than drop it.
+        if folder.parent_id is not None:
+            raise CacheError(
+                "create_virtual_folder does not set a parent yet; use set_folder_parent"
+            )
+
         # Reserved IDs always land at kind="system". This catches legacy
         # callers that create the all-stars folder without specifying kind,
         # and ensures the data invariant (all-stars is system) holds even if
@@ -1010,8 +1107,9 @@ class PersistentCache:
             folder_id: Folder ID to delete
 
         Raises:
-            CacheError: if the folder is a system folder, still holds repos
-                (shown in its view, or manually linked), or does not exist.
+            CacheError: if the folder is a system folder, has sub-folders,
+                still holds repos (shown in its view, or manually linked), or
+                does not exist.
         """
         # Guards: no caller (TUI or MCP) may delete a system folder, wipe
         # membership through the cascade below, or "delete" an unknown id.
@@ -1026,6 +1124,15 @@ class PersistentCache:
                 raise CacheError(f"Cannot delete system folder {folder_id!r}")
             if row is None:
                 raise CacheError(f"Folder {folder_id!r} not found")
+            # Only leaf folders may be deleted (no cascade without undo).
+            cursor = await db.execute(
+                "SELECT COUNT(*) FROM virtual_folders WHERE parent_id = ?", (folder_id,)
+            )
+            (n_children,) = await cursor.fetchone()
+            if n_children > 0:
+                raise CacheError(
+                    f"Cannot delete folder {folder_id!r}: it has {n_children} sub-folder(s)"
+                )
             # A rule folder's view ignores folder_repos, but the cascade does not.
             cursor = await db.execute(
                 "SELECT repo_id FROM folder_repos WHERE folder_id = ? AND is_manual = 1",
@@ -1046,6 +1153,97 @@ class PersistentCache:
                 raise CacheError(f"Folder {folder_id!r} not found")
             # folder_repos entries are deleted automatically via CASCADE
             await db.commit()
+
+    async def set_folder_parent(self, folder_id: str, parent_id: Optional[str]) -> None:
+        """Move a folder under ``parent_id``, or to the top level when None.
+
+        Container semantics: a move never changes any folder's repos.
+
+        Raises:
+            CacheError: if either folder does not exist, a system folder is
+                moved or given as the parent, the folder is its own parent, or
+                the parent is one of its descendants (a cycle).
+        """
+        # all-stars is a system folder even without a row (see get_folder_repos).
+        if folder_id == "all-stars":
+            raise CacheError(f"cannot reparent system folder {folder_id!r}")
+        if parent_id == "all-stars":
+            raise CacheError(f"system folder cannot take children: {parent_id!r}")
+
+        async with self._connect() as db:
+            # Hold the write lock across the checks and the UPDATE so another
+            # process (TUI vs MCP) cannot interleave a move that forms a cycle.
+            await db.execute("BEGIN IMMEDIATE")
+            cursor = await db.execute(
+                "SELECT kind FROM virtual_folders WHERE id = ?", (folder_id,)
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise CacheError(f"Folder {folder_id!r} not found")
+            if row[0] == "system":
+                raise CacheError(f"cannot reparent system folder {folder_id!r}")
+
+            if parent_id is not None:
+                if parent_id == folder_id:
+                    raise CacheError(f"Folder {folder_id!r} cannot be its own parent")
+                cursor = await db.execute(
+                    "SELECT kind FROM virtual_folders WHERE id = ?", (parent_id,)
+                )
+                parent = await cursor.fetchone()
+                if parent is None:
+                    raise CacheError(f"parent folder {parent_id!r} not found")
+                if parent[0] == "system":
+                    raise CacheError(
+                        f"system folder cannot take children: {parent_id!r}"
+                    )
+                # Walk up from the new parent; meeting folder_id means the
+                # parent is inside folder_id's subtree.
+                cursor = await db.execute("""
+                    WITH RECURSIVE anc(id) AS (
+                        SELECT :parent
+                        UNION
+                        SELECT vf.parent_id FROM virtual_folders vf
+                          JOIN anc ON vf.id = anc.id
+                         WHERE vf.parent_id IS NOT NULL
+                    )
+                    SELECT 1 FROM anc WHERE id = :folder
+                """, {"parent": parent_id, "folder": folder_id})
+                if await cursor.fetchone() is not None:
+                    raise CacheError(
+                        f"Moving {folder_id!r} under {parent_id!r} would create a cycle"
+                    )
+
+            cursor = await db.execute(
+                "UPDATE virtual_folders SET parent_id = ?, updated_at = ? WHERE id = ?",
+                (parent_id, datetime.now().isoformat(), folder_id),
+            )
+            if cursor.rowcount == 0:
+                raise CacheError(f"Folder {folder_id!r} not found")
+            await db.commit()
+
+    async def get_child_folder_ids(self, folder_id: str) -> List[str]:
+        """Ids of the direct sub-folders of ``folder_id``, oldest first."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "SELECT id FROM virtual_folders WHERE parent_id = ? ORDER BY created_at ASC",
+                (folder_id,),
+            )
+            return [row[0] for row in await cursor.fetchall()]
+
+    async def get_descendant_folder_ids(self, folder_id: str) -> List[str]:
+        """Ids of every folder below ``folder_id`` (not itself), in no set order."""
+        async with self._connect() as db:
+            # UNION terminates even on a hand-made cycle; `<> ?` keeps self out
+            # of the result in that case.
+            cursor = await db.execute("""
+                WITH RECURSIVE d(id) AS (
+                    SELECT id FROM virtual_folders WHERE parent_id = ?
+                    UNION
+                    SELECT vf.id FROM virtual_folders vf JOIN d ON vf.parent_id = d.id
+                )
+                SELECT id FROM d WHERE id <> ?
+            """, (folder_id, folder_id))
+            return [row[0] for row in await cursor.fetchall()]
 
     async def get_folder_repos(self, folder_id: str) -> List[StarredRepo]:
         """

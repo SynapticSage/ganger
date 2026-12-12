@@ -477,3 +477,38 @@ class TestCacheSignaling:
             result = await _handle_tool_call(name, args, gs)
             assert result["cache"]["source"] == "cache", name
             assert result["cache"]["stale"] is False, name
+
+
+class TestListFoldersNesting:
+    """list_folders exposes each folder's parent_id and its path of names (N1)."""
+
+    @pytest.mark.asyncio
+    async def test_flat_folders_have_no_parent_and_a_one_name_path(self, real_cache):
+        gs = _real_ganger_server(real_cache)
+        a = await gs.folder_manager.create_folder(name="AI/ML")
+        b = await gs.folder_manager.create_folder(name="Tools")
+
+        result = await _handle_tool_call("list_folders", {}, gs)
+
+        assert [
+            (f["id"], f["parent_id"], f["path"]) for f in result["folders"]
+        ] == [(a.id, None, ["AI/ML"]), (b.id, None, ["Tools"])]
+
+    @pytest.mark.asyncio
+    async def test_nested_folders_carry_parent_and_path_from_the_top(self, real_cache):
+        gs = _real_ganger_server(real_cache)
+        root = await gs.folder_manager.create_folder(name="Lang")
+        mid = await gs.folder_manager.create_folder(name="AI/ML")
+        leaf = await gs.folder_manager.create_folder(name="Torch")
+        await gs.folder_manager.reparent_folder(mid.id, root.id)
+        await gs.folder_manager.reparent_folder(leaf.id, mid.id)
+
+        result = await _handle_tool_call("list_folders", {}, gs)
+
+        assert [
+            (f["id"], f["parent_id"], f["path"]) for f in result["folders"]
+        ] == [
+            (root.id, None, ["Lang"]),
+            (mid.id, root.id, ["Lang", "AI/ML"]),
+            (leaf.id, mid.id, ["Lang", "AI/ML", "Torch"]),
+        ]

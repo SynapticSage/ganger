@@ -50,7 +50,7 @@ async def test_fresh_db_lands_at_v3(tmp_path: Path) -> None:
     cache = PersistentCache(db_path=db_path)
     await cache.initialize()
 
-    assert await _schema_version(db_path) == 3
+    assert await _schema_version(db_path) == PersistentCache.SCHEMA_VERSION
     async with aiosqlite.connect(db_path) as db:
         assert "kind" in await _columns(db, "virtual_folders")
         assert "position" in await _columns(db, "folder_repos")
@@ -200,7 +200,7 @@ async def test_v2_to_v3_kind_backfill(tmp_path: Path) -> None:
     cache = PersistentCache(db_path=db_path)
     await cache.initialize()
 
-    assert await _schema_version(db_path) == 3
+    assert await _schema_version(db_path) == PersistentCache.SCHEMA_VERSION
     async with aiosqlite.connect(db_path) as db:
         cursor = await db.execute("SELECT id, kind FROM virtual_folders ORDER BY id")
         rows = {row[0]: row[1] for row in await cursor.fetchall()}
@@ -236,7 +236,7 @@ async def test_initialize_is_idempotent(tmp_path: Path) -> None:
     await cache.initialize()
     await cache.initialize()  # second run must be a no-op
 
-    assert await _schema_version(db_path) == 3
+    assert await _schema_version(db_path) == PersistentCache.SCHEMA_VERSION
     async with aiosqlite.connect(db_path) as db:
         # Column counts should be exactly what v3 specifies.
         cols = await _columns(db, "virtual_folders")
@@ -277,7 +277,7 @@ async def test_v1_db_walks_through_both_migrations(tmp_path: Path) -> None:
     cache = PersistentCache(db_path=db_path)
     await cache.initialize()
 
-    assert await _schema_version(db_path) == 3
+    assert await _schema_version(db_path) == PersistentCache.SCHEMA_VERSION
     async with aiosqlite.connect(db_path) as db:
         assert "kind" in await _columns(db, "virtual_folders")
         assert await _table_exists(db, "user_tags")
