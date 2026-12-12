@@ -346,6 +346,31 @@ class TestDeleteFolderGuard:
         assert [f.id for f in await gs.folder_manager.get_all_folders()] == [folder.id]
         assert [r.id for r in await gs.folder_manager.get_folder_repos(folder.id)] == ["1"]
 
+    @pytest.mark.asyncio
+    async def test_delete_virtual_folder_tool_reports_unknown_id(self, real_cache):
+        """An unknown folder id comes back as an error, not as success (G14)."""
+        from mcp.server import Server
+        from mcp.types import CallToolRequest, CallToolRequestParams
+        from ganger.mcp.tools import register_tools
+
+        gs = _real_ganger_server(real_cache)
+        srv = Server("t")
+        register_tools(srv, gs)
+        result = await srv.request_handlers[CallToolRequest](
+            CallToolRequest(
+                method="tools/call",
+                params=CallToolRequestParams(
+                    name="delete_virtual_folder",
+                    arguments={"folder_id": "no-such-folder"},
+                ),
+            )
+        )
+
+        text = result.root.content[0].text
+        assert text.startswith("Error: ")
+        assert "not found" in text
+        assert "Deleted folder" not in text
+
 
 class TestCacheSignaling:
     """Read tools say where a result came from and how fresh the snapshot is."""

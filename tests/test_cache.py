@@ -492,11 +492,15 @@ class TestCacheCleanup:
         assert count == 2
 
     @pytest.mark.asyncio
-    async def test_delete_nonexistent_folder(self, cache):
-        """Test deleting a folder that doesn't exist."""
-        # Should not raise error
-        await cache.delete_virtual_folder("nonexistent-folder-id")
+    async def test_delete_nonexistent_folder_raises(self, cache):
+        """Deleting an unknown folder id raises instead of reporting success (G14)."""
+        with pytest.raises(CacheError, match="not found"):
+            await cache.delete_virtual_folder("nonexistent-folder-id")
 
-        # Verify folders list is still empty
-        folders = await cache.get_virtual_folders()
-        assert len(folders) == 0
+        assert await cache.get_virtual_folders() == []
+
+    @pytest.mark.asyncio
+    async def test_delete_rowless_all_stars_is_system_folder(self, cache):
+        """all-stars without a row is still the implicit system folder, not 'not found'."""
+        with pytest.raises(CacheError, match="system folder"):
+            await cache.delete_virtual_folder("all-stars")

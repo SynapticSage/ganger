@@ -1010,19 +1010,22 @@ class PersistentCache:
             folder_id: Folder ID to delete
 
         Raises:
-            CacheError: if the folder is a system folder, or still holds repos
-                (shown in its view, or manually linked).
+            CacheError: if the folder is a system folder, still holds repos
+                (shown in its view, or manually linked), or does not exist.
         """
-        # Guards: no caller (TUI or MCP) may delete a system folder or wipe
-        # membership through the cascade below.
+        # Guards: no caller (TUI or MCP) may delete a system folder, wipe
+        # membership through the cascade below, or "delete" an unknown id.
         repo_ids = {r.id for r in await self.get_folder_repos(folder_id)}
         async with self._connect() as db:
             cursor = await db.execute(
                 "SELECT kind FROM virtual_folders WHERE id = ?", (folder_id,)
             )
             row = await cursor.fetchone()
-            if row is not None and row[0] == "system":
+            # all-stars is a system folder even without a row (see get_folder_repos).
+            if folder_id == "all-stars" or (row is not None and row[0] == "system"):
                 raise CacheError(f"Cannot delete system folder {folder_id!r}")
+            if row is None:
+                raise CacheError(f"Folder {folder_id!r} not found")
             # A rule folder's view ignores folder_repos, but the cascade does not.
             cursor = await db.execute(
                 "SELECT repo_id FROM folder_repos WHERE folder_id = ? AND is_manual = 1",
