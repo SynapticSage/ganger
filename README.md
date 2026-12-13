@@ -9,12 +9,17 @@ A terminal-based file manager for GitHub starred repositories, inspired by range
 ## Features
 
 - **Dual Interface**: TUI (Textual) and MCP (Model Context Protocol) server
-- **Miller Columns**: Three-column ranger-style view (folders | repos | preview)
-- **Virtual Folders**: Organize stars using tag-based virtual folders
-- **Auto-categorization**: Automatically categorize repos by language, topic, and activity
-- **Vim Keybindings**: hjkl navigation, visual mode, cut/copy/paste
-- **Smart Caching**: SQLite cache for offline browsing and reduced API calls
-- **Dual Authentication**: OAuth device flow or Personal Access Token
+- **Miller Columns**: Three-column ranger-style view (folders | repos | README preview)
+- **Virtual Folders**: curated lists, rule folders that match repos by topic or language, and hybrids of the two
+- **Auto-categorization**: sorts repos into rule folders by language and topic
+- **Vim Keybindings**: `hjkl` and `gg` navigation, `Space` to mark, `dd`/`yy`/`pp` to cut, copy and paste between folders
+- **Command line**: `:refresh`, `:cache`, `:stats`, `:auto`, `:rate`, `:help`, `:q`
+- **Smart Caching**: SQLite cache for offline browsing and fewer API calls
+- **Authentication**: Personal Access Token, or OAuth device flow when an OAuth app client id is configured
+
+Several advertised keys and commands (visual mode, `:sort`, `:filter`, `:export`, `gb`, `gs`, …)
+are not wired yet; the app says "not yet implemented" when you use one. See
+[docs/keyboard-shortcuts.md](docs/keyboard-shortcuts.md) for what works today.
 
 ## Installation
 
@@ -34,36 +39,42 @@ cd ganger
 # Install dependencies
 poetry install
 
-# Activate the virtual environment
-poetry shell
-
 # Run authentication setup
-ganger auth
+poetry run ganger auth
 
-# Start the TUI
-ganger tui
+# Start the TUI (`ganger` alone does the same as `ganger tui`)
+poetry run ganger
 
 # Or start the MCP server
-ganger mcp
+poetry run ganger mcp
 ```
+
+`poetry run` works on every Poetry version; `poetry shell` needs a plugin on Poetry 2.
 
 ## Quick Start
 
 ### Authentication
 
-Ganger supports two authentication methods:
+Ganger looks for credentials in this order:
 
-1. **OAuth Device Flow** (recommended):
-   ```bash
-   ganger auth
-   # Follow the prompts to authenticate via browser
-   ```
-
-2. **Personal Access Token**:
+1. The `GITHUB_TOKEN` environment variable (a Personal Access Token):
    ```bash
    export GITHUB_TOKEN=your_token_here
-   ganger tui
+   ganger
    ```
+2. A saved token in `~/.config/ganger/token.json`, written by `ganger auth`.
+3. The OAuth device flow, only if `GITHUB_OAUTH_CLIENT_ID` is set to the client id of a
+   GitHub OAuth app you registered.
+4. Otherwise `ganger auth` prompts you to paste a Personal Access Token and saves it.
+
+```bash
+ganger auth      # set up and save credentials
+ganger status    # show authentication status
+ganger logout    # remove the saved token
+```
+
+The TUI's OAuth flow does not show the device code yet, so set up credentials with
+`ganger auth` or `GITHUB_TOKEN` before starting the TUI.
 
 ### MCP Server
 
@@ -73,13 +84,19 @@ The MCP server allows LLM agents to orchestrate GitHub star management:
 # Start MCP server
 ganger mcp
 
-# The server exposes tools like:
-# - list_starred_repos
-# - create_virtual_folder
-# - move_repo_to_folder
-# - star_repository
-# - get_repo_details
 ```
+
+It exposes 16 tools:
+
+| Area | Tools |
+|---|---|
+| Stars | `list_starred_repos`, `get_repo_details` (includes the README), `star_repository`, `unstar_repository`, `search_repositories` |
+| Folders | `list_folders` (with `parent_id` and `path` for nested folders), `create_virtual_folder`, `delete_virtual_folder`, `get_folder_repos`, `add_repo_to_folder`, `remove_repo_from_folder`, `move_repo_to_folder` |
+| Organizing | `auto_categorize_all`, `suggest_folders_for_repo`, `get_folder_stats`, `get_cache_stats` |
+
+Read tools report how fresh their cached data is. Known limits: results are plain text
+rather than JSON, user tags have no tools yet, and errors are not flagged as MCP errors.
+These are tracked in [ROADMAP.md](ROADMAP.md).
 
 ## Configuration
 
@@ -87,39 +104,48 @@ Configuration file: `~/.config/ganger/config.yaml`
 
 See `config/config.yaml` for default settings and available options.
 
+The cache lives at `~/.cache/ganger/ganger.db`. Besides cached GitHub data, it holds your
+virtual folders, folder memberships and user tags, and it is the only copy of them, so
+back it up before deleting the cache directory.
+
 ## Project Status
 
-**Phase 1 (In Progress)**: Core Foundation
-- [x] Project structure and dependencies
-- [ ] Core data models
-- [ ] GitHub authentication (OAuth + PAT)
-- [ ] GitHub API client (REST + GraphQL)
-- [ ] SQLite cache
-- [ ] Folder manager with auto-categorization
-- [ ] MCP server
-- [ ] Configuration system
-- [ ] Unit tests
+- **Backend (done, tested):** GitHub client (GraphQL with incremental sync), versioned SQLite
+  cache (schema v4), folder kinds, user tags, nested folders (data model), auto-categorization.
+- **MCP server (working):** the 16 tools above.
+- **TUI (partly wired):** the three columns, README preview, navigation, marks, cut/copy/paste,
+  folder create and delete, search, and seven `:` commands work. Visual mode, undo/redo,
+  sorting, filtering, export, the `g` GitHub actions and showing nested folders are still to come.
 
-**Phase 2 (Planned)**: TUI Interface
-**Phase 3 (Planned)**: Advanced Features
+[ROADMAP.md](ROADMAP.md) is the live plan and records what has shipped.
 
 ## Architecture
 
 Ganger uses a clean service layer architecture that both the TUI and MCP interfaces consume:
 
 ```
-ganger/
-├── core/          # Business logic (shared)
-│   ├── models.py
-│   ├── github_client.py
-│   ├── cache.py
+src/ganger/
+├── cli.py             # `ganger` command (auth, tui, mcp, status, logout)
+├── config/
+│   └── settings.py
+├── core/              # Business logic (shared by TUI and MCP)
 │   ├── auth.py
-│   └── folder_manager.py
-├── mcp/           # MCP server interface
+│   ├── cache.py           # SQLite cache, schema migrations, folders, tags
+│   ├── data_loader.py     # incremental star sync
+│   ├── folder_manager.py
+│   ├── folder_tree.py     # pure helpers for nested folders
+│   ├── github_client.py
+│   └── models.py
+├── mcp/               # MCP server interface
 │   ├── server.py
 │   └── tools.py
-└── tui/           # TUI interface (Phase 2)
-    └── app.py
+├── tui/               # Textual interface
+│   ├── app.py
+│   ├── commands/          # `:` command handlers
+│   ├── keybindings.py
+│   └── ui/                # miller columns, preview, overlays, modals
+└── utils/
+    └── rate_limiter.py
 ```
 
 ## Development
@@ -129,6 +155,9 @@ ganger/
 ```bash
 poetry run pytest
 ```
+
+Always go through `poetry run`: a bare `pytest` may pick up a system Python with a different
+Textual version and test against the wrong runtime.
 
 ### Code Quality
 
@@ -150,5 +179,5 @@ MIT
 ## Credits
 
 - Inspired by [ranger](https://github.com/ranger/ranger) file manager
-- Architecture patterns from [yanger](https://github.com/yourusername/yanger)
+- Architecture patterns from yanger, its sibling project for YouTube playlists
 - Built with [Textual](https://github.com/Textualize/textual) and [MCP](https://modelcontextprotocol.io)
