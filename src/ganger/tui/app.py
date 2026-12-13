@@ -318,6 +318,10 @@ class GangerApp(App):
 
             # If we have folders, select the current or first one.
             self._select_folder(self.current_folder.id if self.current_folder else None)
+            # Selecting index 0 at startup does not change the folder column's
+            # reactive, so no FolderSelected fires: load the repo pane here, or it
+            # stays empty until Ctrl+R.
+            await self._refresh_current_folder()
 
             if self.status_bar:
                 self.status_bar.update_status("Loading...", "")

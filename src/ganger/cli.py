@@ -12,11 +12,16 @@ from ganger.core.auth import GitHubAuth
 from ganger.core.exceptions import AuthenticationError
 
 
-@click.group()
+@click.group(invoke_without_command=True)
 @click.version_option(version=__version__)
-def cli():
-    """Ganger - GitHub Ranger for managing starred repositories."""
-    pass
+@click.pass_context
+def cli(ctx: click.Context):
+    """Ganger - GitHub Ranger for managing starred repositories.
+
+    With no command, launches the TUI (same as `ganger tui`).
+    """
+    if ctx.invoked_subcommand is None:
+        ctx.invoke(tui, config_dir=None)
 
 
 @cli.command()

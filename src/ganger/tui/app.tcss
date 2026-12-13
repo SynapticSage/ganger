@@ -18,19 +18,13 @@ Input:focus {
     text-style: not dim !important;
 }
 
-/* Force all internal Input elements to be visible */
-Input * {
-    color: white !important;
-}
-
 Input > .input--placeholder {
     color: gray !important;
 }
 
-Input > .input--cursor {
-    color: white !important;
-    background: white !important;
-}
+/* No `Input *` colour override and no .input--cursor override: both hit Input's
+   component classes, and a white-on-white cursor hid the character under it.
+   Textual's theme defaults render the cursor correctly. */
 
 Input .input--suggestion {
     color: darkgray !important;
@@ -68,6 +62,9 @@ Input .input--suggestion {
 #command-input {
     dock: bottom;
     height: 3;
+    /* Sit ABOVE the 1-row #status-bar (also dock: bottom). Without this margin both
+       claim the last row and the status bar paints over the typed command. */
+    margin-bottom: 1;
 }
 
 /* Focus styles for columns */
