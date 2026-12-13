@@ -134,8 +134,8 @@ wired in roadmap items G1/G2.
 | `ga` | Auto-categorize all repos by language/topic (*not yet wired*) |
 
 `gt` will open a tag-management modal once slice 3 ships. Until then,
-the tag database is reachable through `:tag` / `:untag` and the cache
-API. See [tags.md](tags.md) for the data model and how to use tags
+tags are reachable only through the cache API (`:tag` / `:untag` also
+arrive in slice 3). See [tags.md](tags.md) for the data model and how to use tags
 without the UI.
 
 ## Auto-categorization
@@ -180,7 +180,7 @@ truth: `src/ganger/tui/keybindings.py`. Snapshot of what's available:
 | `:help [command]` | Show all commands, or details on one |
 | `:refresh [all]` | Refresh from cache, or `:refresh all` to sync from GitHub |
 | `:cache status` | Show cache stats |
-| `:cache clear` | Wipe the local cache |
+| `:cache clear` | Disabled: it refuses with a warning, because clearing the repo cache would also delete every folder membership and user tag |
 | `:rate` | Show GitHub API rate-limit headroom |
 | `:stats` | Folder/repo statistics |
 | `:sort <field> [asc\|desc]` | Sort the repo column |
